@@ -190,6 +190,7 @@
     background: var(--panel);
     border-right: 1px solid var(--line);
     min-width: 0;
+    min-height: 0;
   }
   .titlebar {
     height: var(--titlebar);
@@ -198,6 +199,8 @@
   .scroll {
     overflow-y: auto;
     flex: 1;
+    min-height: 0;
+    overscroll-behavior: contain;
     padding: 0 8px 16px;
   }
   .section {

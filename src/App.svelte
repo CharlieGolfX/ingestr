@@ -38,6 +38,9 @@
   .app {
     display: grid;
     grid-template-columns: 250px minmax(0, 1fr) 330px;
+    /* One row exactly as tall as the window, so each column scrolls on its own
+       instead of growing to fit its content (an "auto" row would). */
+    grid-template-rows: minmax(0, 1fr);
     height: 100%;
   }
   .center {
