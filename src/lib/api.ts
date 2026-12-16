@@ -187,6 +187,9 @@ export const api = {
   makeProxies: (req: { task_id: string; dest_root: string; folder_rel: string; rels: string[]; format: "h264" | "prores" }) =>
     invoke<void>("make_proxies", { req }),
   cancelProxies: (taskId: string) => invoke<void>("cancel_proxies", { taskId }),
+  cacheUsage: () => invoke<{ thumbs: number; proxies: number; files: number; limit: number }>("cache_usage"),
+  setCacheLimit: (bytes: number) => invoke<void>("set_cache_limit", { bytes }),
+  clearCache: () => invoke<number>("clear_cache"),
   cancelIngest: (jobId: string) => invoke<void>("cancel_ingest", { jobId }),
   pauseIngest: (jobId: string, paused: boolean) => invoke<void>("pause_ingest", { jobId, paused }),
   eject: (mount: string) => invoke<void>("eject", { mount }),

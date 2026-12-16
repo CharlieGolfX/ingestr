@@ -11,7 +11,7 @@ export interface NamingContext {
   now: Date;
 }
 
-export const FOLDER_TOKENS = ["{date}", "{shootdate}", "{project}", "{card}", "{camera}", "{type}", "{yyyy}", "{mm}", "{dd}"];
+export const FOLDER_TOKENS = ["{date}", "{shootdate}", "{shootdate:dd.mm.yyyy}", "{project}", "{card}", "{camera}", "{type}", "{yyyy}", "{mm}", "{dd}"];
 export const NAME_TOKENS = ["{name}", "{camera}", "{shootdate}", "{time}", "{seq}", "{project}", "{card}"];
 
 const TYPE_FOLDER: Record<string, string> = {
@@ -40,8 +40,23 @@ function dirname(rel: string): string {
   return i >= 0 ? rel.slice(0, i) : "";
 }
 
+/**
+ * Format a date with a pattern of yyyy, yy, mm, dd (any case) and any separators, e.g.
+ * "dd.mm.yyyy" → 16.12.2026, "yyyy/mm" → 2026/12 (a slash makes a subfolder).
+ */
+export function formatDate(d: Date, pattern: string): string {
+  const parts: Record<string, string> = {
+    yyyy: String(d.getFullYear()),
+    yy: String(d.getFullYear()).slice(2),
+    mm: String(d.getMonth() + 1).padStart(2, "0"),
+    dd: String(d.getDate()).padStart(2, "0"),
+  };
+  return pattern.replace(/yyyy|yy|mm|dd/gi, (m) => parts[m.toLowerCase()]);
+}
+
 function fill(tpl: string, ctx: NamingContext, f: FileEntry, seq: number): string {
   const shoot = new Date(f.mtime || ctx.now.getTime());
+  const dated: Record<string, Date> = { date: ctx.now, shootdate: shoot };
   const map: Record<string, string> = {
     date: ymd(ctx.now),
     time: hhmm(shoot),
@@ -58,7 +73,10 @@ function fill(tpl: string, ctx: NamingContext, f: FileEntry, seq: number): strin
     name: stem(f.name),
     seq: String(seq).padStart(4, "0"),
   };
-  return tpl.replace(/\{(\w+)\}/g, (m, k) => (k in map ? map[k] : m));
+  return tpl.replace(/\{(\w+)(?::([^{}]+))?\}/g, (m, k: string, pattern?: string) => {
+    if (pattern !== undefined) return k in dated ? formatDate(dated[k], pattern) : m;
+    return k in map ? map[k] : m;
+  });
 }
 
 export function renderFolder(tpl: string, ctx: NamingContext, f: FileEntry): string {

@@ -97,3 +97,22 @@ fn hand_off_script_gets_the_ingest_folder() {
     assert!(got.trim().ends_with(&real.display().to_string()) || got.trim().ends_with(&d.display().to_string()), "runs in the folder: {got}");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn preview_cache_drops_least_recently_used_first() {
+    let d = tmp("cache");
+    std::fs::create_dir_all(d.join("thumbs")).unwrap();
+    std::fs::create_dir_all(d.join("proxies")).unwrap();
+    let now = std::time::SystemTime::now();
+    for (i, (sub, name)) in [("proxies", "old.mp4"), ("thumbs", "mid.jpg"), ("thumbs", "new.jpg")].iter().enumerate() {
+        let p = d.join(sub).join(name);
+        std::fs::write(&p, vec![0u8; 1000]).unwrap();
+        let f = std::fs::OpenOptions::new().write(true).open(&p).unwrap();
+        f.set_modified(now - Duration::from_secs(3600 * (3 - i as u64))).unwrap();
+    }
+    assert_eq!(ingestr_lib::cache::prune_dir(&d, 5000), 0, "under the limit: nothing removed");
+    assert_eq!(ingestr_lib::cache::prune_dir(&d, 2000), 1000);
+    assert!(!d.join("proxies/old.mp4").exists());
+    assert!(d.join("thumbs/mid.jpg").exists() && d.join("thumbs/new.jpg").exists());
+    let _ = std::fs::remove_dir_all(&d);
+}

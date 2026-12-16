@@ -1,4 +1,5 @@
 pub mod avmeta;
+pub mod cache;
 pub mod hashing;
 pub mod history;
 pub mod ingest;
@@ -226,6 +227,21 @@ fn cancel_proxies(task_id: String) {
 }
 
 #[tauri::command]
+async fn cache_usage() -> Result<cache::Usage, String> {
+    blocking(cache::usage).await
+}
+
+#[tauri::command]
+fn set_cache_limit(bytes: u64) {
+    cache::set_limit(bytes);
+}
+
+#[tauri::command]
+async fn clear_cache() -> Result<u64, String> {
+    blocking(cache::clear).await
+}
+
+#[tauri::command]
 fn cancel_ingest(job_id: String) {
     ingest::cancel(&job_id);
 }
@@ -368,7 +384,8 @@ pub fn run() {
         .setup(|app| {
             let cache = app.path().app_cache_dir().unwrap_or_else(|_| std::env::temp_dir().join("ingestr"));
             let data = app.path().app_data_dir().unwrap_or_else(|_| std::env::temp_dir().join("ingestr"));
-            preview::init(cache);
+            preview::init(cache.clone());
+            cache::init(cache);
             journal::init(data.join("jobs"));
             history::init(data);
 
@@ -410,6 +427,9 @@ pub fn run() {
             verify_backup,
             cancel_verify,
             hand_off,
+            cache_usage,
+            set_cache_limit,
+            clear_cache,
             make_proxies,
             cancel_proxies,
             eject,

@@ -112,6 +112,7 @@ fn cached_or_make(path: &str, mem: &Mutex<MemCache>, dir: &Path) -> Option<Arc<V
     }
     let disk = dir.join("thumbs").join(format!("{key}.jpg"));
     if let Ok(b) = std::fs::read(&disk) {
+        crate::cache::touch(&disk);
         let v = Arc::new(b);
         mem.lock().put(key, v.clone());
         return Some(v);
@@ -432,6 +433,7 @@ pub fn video_proxy(path: &str) -> Result<String, String> {
     let key = cache_key(path).ok_or("cannot stat file")?;
     let out = get().cache_dir.join("proxies").join(format!("{key}.mp4"));
     if out.is_file() {
+        crate::cache::touch(&out);
         return Ok(out.to_string_lossy().into());
     }
     let tmp = out.with_extension("part.mp4");

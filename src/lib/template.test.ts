@@ -39,6 +39,15 @@ describe("renderFolder", () => {
     expect(renderFolder("{project}/x:y?/{camera}", { ...ctx, project: "", card: "B" }, file("a.mp4"))).toBe("x_y/B");
   });
 
+  it("formats {date:…} and {shootdate:…} with a pattern", () => {
+    const f = file("C0001.MP4");
+    expect(renderFolder("{shootdate:dd.mm.yyyy}", ctx, f)).toBe("07.03.2026");
+    expect(renderFolder("{date:YYYY-MM-DD}", ctx, f)).toBe("2026-12-16");
+    expect(renderFolder("{shootdate:yyyy/mm}/{camera}", ctx, f)).toBe("2026/03/A001");
+    // a pattern on a token that isn't a date stays as typed (":" is then made safe)
+    expect(renderFolder("{camera:x}", ctx, f)).toBe("{camera_x}");
+  });
+
   it("leaves unknown tokens as typed", () => {
     expect(renderFolder("{nope}", ctx, file("a.mp4"))).toBe("{nope}");
   });

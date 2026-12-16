@@ -69,6 +69,8 @@ How:
   picks. Ratings of RAW files are saved as XMP sidecars (Lightroom, Bridge, Capture One).
 - After ingest: show the folder, open it with an app of your choice, or run a command
   (with `INGESTR_*` variables); optional 1080p proxies (H.264 or ProRes Proxy) via ffmpeg.
+- Folder tokens `{date:dd.mm.yyyy}` / `{shootdate:yyyy/mm}` take any yyyy/yy/mm/dd pattern.
+- The preview cache has a size limit (Settings → Tools & data), least recently used first.
 - Several cards can ingest at once; each card row has an *Ingest new* button.
 - Automation: open cards on insert, pre-select new files, **auto-ingest** on insert,
   eject after success, plus a system notification when done.
@@ -142,6 +144,7 @@ run real ingests into temp destinations.
 - `src-tauri/src/avmeta.rs`: MP4/MOV box parser, WAV/BWF/iXML parser, ffprobe fallback
 - `src-tauri/src/volumes.rs`: mount discovery, camera recognition, eject, server connect
 - `src-tauri/src/scan.rs`: card scan, sidecar attachment, RAW+JPEG pairing, folder tree
+- `src-tauri/src/cache.rs`: preview cache size limit and clearing
 - `src-tauri/src/postprocess.rs`: hand-off to apps/scripts and proxy generation
 - `src-tauri/src/mhl.rs`: ASC MHL and classic MHL writing, reading, and backup re-checks
 - `src-tauri/src/hashing.rs`: checksums and C4 IDs

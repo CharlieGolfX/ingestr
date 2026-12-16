@@ -66,6 +66,8 @@ export interface Settings {
   lastFolders: Record<string, string>;
   /** drives/folders the user asked to treat like camera cards (scan whole, select new, auto-ingest) */
   cardSources: string[];
+  /** size limit of the thumbnail/preview cache, bytes */
+  cacheLimit: number;
   sources: string[];
   tile: number;
   view: "grid" | "list";
@@ -100,6 +102,7 @@ const DEFAULTS: Settings = {
   activePreset: null,
   lastFolders: {},
   cardSources: [],
+  cacheLimit: 2_000_000_000,
   sources: [],
   tile: 176,
   view: "grid",
@@ -780,6 +783,7 @@ async function notify(title: string, body: string) {
 
 let started = false;
 export async function boot() {
+  api.setCacheLimit(settings.cacheLimit).catch(() => {});
   if (started) return;
   started = true;
   ui.tools = await api.toolStatus().catch(() => ui.tools);

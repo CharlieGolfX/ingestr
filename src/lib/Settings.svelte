@@ -21,6 +21,26 @@
     ui.showSettings = false;
   }
 
+  // ---- preview cache
+  const CACHE_LIMITS = [500_000_000, 1_000_000_000, 2_000_000_000, 5_000_000_000, 10_000_000_000, 20_000_000_000];
+  let cacheUse = $state<{ thumbs: number; proxies: number; files: number } | null>(null);
+  async function loadCache() {
+    cacheUse = await api.cacheUsage().catch(() => null);
+  }
+  $effect(() => {
+    if (tab === "tools") loadCache();
+  });
+  async function setLimit(n: number) {
+    settings.cacheLimit = n;
+    await api.setCacheLimit(n);
+    setTimeout(loadCache, 500);
+  }
+  async function clearCache() {
+    const freed = await api.clearCache();
+    toast(`Cleared ${bytes(freed)} of cached previews`, "ok");
+    loadCache();
+  }
+
   async function clearHistory() {
     if (!confirm("Forget which files have been ingested? Every file will show as new again.")) return;
     await api.clearHistory();
@@ -235,6 +255,22 @@
           </div>
         </section>
         <section>
+          <h3>Preview cache</h3>
+          <p class="note">
+            Thumbnails and playback copies of formats the viewer can't play directly. They're made again when needed; the least recently used are removed when the cache is full.
+            {#if cacheUse}<br />Now using <b>{bytes(cacheUse.thumbs + cacheUse.proxies)}</b> ({bytes(cacheUse.thumbs)} thumbnails, {bytes(cacheUse.proxies)} playback copies).{/if}
+          </p>
+          <div class="row">
+            <label class="inline">
+              Keep at most
+              <select value={settings.cacheLimit} onchange={(e) => setLimit(Number(e.currentTarget.value))}>
+                {#each CACHE_LIMITS as n (n)}<option value={n}>{bytes(n)}</option>{/each}
+              </select>
+            </label>
+            <button class="btn" onclick={clearCache}><Icon name="trash" size={13} /> Clear previews</button>
+          </div>
+        </section>
+        <section>
           <h3>Ingest history</h3>
           <p class="note">Ingestr remembers every file it has copied (name, size and date) so they can be marked as already ingested next time.</p>
           <button class="btn" onclick={clearHistory}><Icon name="trash" size={13} /> Clear ingest history</button>
@@ -387,6 +423,13 @@
   }
   .bad {
     color: var(--err);
+  }
+  .inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12.5px;
+    color: var(--text-2);
   }
   .app-row {
     display: flex;
