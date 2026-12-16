@@ -665,7 +665,7 @@ fn run(app: Emit, req: IngestRequest, sh: Arc<Shared>, sizes: Vec<u64>, total: u
             .collect(),
     );
     let report: Arc<Mutex<Vec<ReportRow>>> = Arc::new(Mutex::new(Vec::new()));
-    let history_rows: Arc<Mutex<Vec<(String, u64, i64, String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let history_rows: Arc<Mutex<Vec<(String, u64, i64, String, String, Option<String>)>>> = Arc::new(Mutex::new(Vec::new()));
     let req = Arc::new(req);
 
     // --- progress ticker
@@ -745,7 +745,7 @@ fn run(app: Emit, req: IngestRequest, sh: Arc<Shared>, sizes: Vec<u64>, total: u
                     if let Ok(md) = std::fs::metadata(&f.src) {
                         let mt = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
                         let name = Path::new(&f.src).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                        hist.lock().push((name, md.len(), mt, hash.clone(), req.destinations.join(" | ")));
+                        hist.lock().push((name, md.len(), mt, hash.clone(), req.destinations.join(" | "), history::fingerprint(Path::new(&f.src))));
                     }
                 }
                 send(&app, "ingest-file",

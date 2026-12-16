@@ -93,7 +93,7 @@ pub fn scan(root: &str, rel: &str, recursive: bool) -> Result<ScanResult, String
         }
         let mtime = md.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64).unwrap_or(0);
         let rel = e.path().strip_prefix(rootp).unwrap_or(e.path()).to_string_lossy().replace('\\', "/");
-        let ingested = hist.contains(&name, md.len(), mtime / 1000);
+        let ingested = hist.contains(e.path(), &name, md.len(), mtime / 1000);
         all.push(FileEntry {
             path: e.path().to_string_lossy().to_string(),
             rel,
