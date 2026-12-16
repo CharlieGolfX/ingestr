@@ -125,7 +125,7 @@
     if (t && (t.tagName === "INPUT" || t.tagName === "SELECT" || t.tagName === "TEXTAREA")) return;
     const mod = e.metaKey || e.ctrlKey;
     if (ui.viewer) return; // viewer handles its own keys
-    if (ui.showSettings) return; // settings dialog is open
+    if (ui.showSettings || ui.verify.open) return; // a dialog is open
     switch (e.key) {
       case "ArrowRight":
         move(1, e.shiftKey);

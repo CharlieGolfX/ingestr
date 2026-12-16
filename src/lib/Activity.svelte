@@ -14,6 +14,11 @@
     const i = ui.jobs.findIndex((j) => j.id === id);
     if (i >= 0) ui.jobs.splice(i, 1);
   }
+  /** Best hash list of a finished ingest to check against: ASC MHL, then classic MHL, then CSV. */
+  function verifyList(reports: string[]): string {
+    return reports.find((r) => /[\\/]ascmhl[\\/]/.test(r)) ?? reports.find((r) => r.endsWith(".mhl")) ?? reports[0];
+  }
+
   function clearDone() {
     ui.jobs = ui.jobs.filter((j) => j.status === "running");
   }
@@ -89,6 +94,7 @@
                 <button class="btn ghost icon danger" title="Cancel" onclick={() => api.cancelIngest(j.id)}><Icon name="x" size={14} /></button>
               {:else}
                 {#if j.done?.reports.length}
+                  <button class="btn ghost" title="Re-read the copies and check them against this ingest's hash list" onclick={() => (ui.verify = { open: true, path: verifyList(j.done!.reports) })}><Icon name="shield" size={13} /> Verify</button>
                   <button class="btn ghost" onclick={() => api.reveal(j.done!.reports[0])}><Icon name="reveal" size={13} /> Report</button>
                 {/if}
                 <button class="btn ghost icon" title="Dismiss" onclick={() => dismiss(j.id)}><Icon name="x" size={13} /></button>

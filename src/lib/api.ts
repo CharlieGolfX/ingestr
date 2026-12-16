@@ -137,7 +137,29 @@ export interface IngestRequest {
   parallel: number;
   skip_existing: boolean;
   mhl: boolean;
+  mhl_format: "asc" | "classic" | "both";
   report_rel: string;
+}
+
+export interface VerifyProgress {
+  files_done: number;
+  files_total: number;
+  bytes_done: number;
+  bytes_total: number;
+  current: string;
+}
+
+export interface VerifyResult {
+  list: string;
+  kind: string;
+  base: string;
+  files_total: number;
+  ok: number;
+  changed: { path: string; reason: string }[];
+  missing: string[];
+  unsupported: number;
+  cancelled: boolean;
+  seconds: number;
 }
 
 export const api = {
@@ -156,6 +178,8 @@ export const api = {
   discardJob: (jobId: string) => invoke<number>("discard_job", { jobId }),
   findPartials: (roots: string[]) => invoke<{ path: string; size: number }[]>("find_partials", { roots }),
   removePartials: (paths: string[]) => invoke<number>("remove_partials", { paths }),
+  verifyBackup: (path: string) => invoke<VerifyResult>("verify_backup", { path }),
+  cancelVerify: () => invoke<void>("cancel_verify"),
   cancelIngest: (jobId: string) => invoke<void>("cancel_ingest", { jobId }),
   pauseIngest: (jobId: string, paused: boolean) => invoke<void>("pause_ingest", { jobId, paused }),
   eject: (mount: string) => invoke<void>("eject", { mount }),

@@ -115,6 +115,7 @@ fn main() {
                     parallel,
                     skip_existing: true,
                     mhl: true,
+                    mhl_format: "asc".into(),
                     report_rel: "job".into(),
                 },
             )

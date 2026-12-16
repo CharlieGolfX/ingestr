@@ -51,10 +51,14 @@ How:
 
 ## Safety & automation
 
-- Checksums: xxHash64 (default, MHL-standard), XXH3, MD5, SHA-1. An MHL v1.1 and a CSV
-  report are written next to the ingested media.
-- An ingest history (name + size + mtime) marks files as *ingested before* on any card,
-  any day. *Select new* only picks what is missing.
+- Checksums: xxHash64 (default), XXH3, MD5, SHA-1. Hash lists are written next to the
+  ingested media: ASC MHL (an `ascmhl` folder whose generations are sealed with C4 IDs),
+  classic MHL v1.1, or both, plus a CSV report.
+- **Verify Backup** (File menu) re-reads a copy and checks it against an ASC MHL, classic
+  MHL (from Ingestr or other tools) or Ingestr CSV, listing changed and missing files.
+- An ingest history (name + size + time, confirmed by a content fingerprint) marks files
+  as *ingested before* on any card, any day. *Select new* only picks what is missing.
+- Interrupted ingests (crash or quit) can be resumed or discarded on the next launch.
 - Existing identical files are skipped; different files with the same name are never
   overwritten (`_1` suffix).
 - Free space, read-only and disconnected destinations are checked before starting.
@@ -132,6 +136,8 @@ run real ingests into temp destinations.
 - `src-tauri/src/avmeta.rs`: MP4/MOV box parser, WAV/BWF/iXML parser, ffprobe fallback
 - `src-tauri/src/volumes.rs`: mount discovery, camera recognition, eject, server connect
 - `src-tauri/src/scan.rs`: card scan, sidecar attachment, RAW+JPEG pairing, folder tree
+- `src-tauri/src/mhl.rs`: ASC MHL and classic MHL writing, reading, and backup re-checks
+- `src-tauri/src/hashing.rs`: checksums and C4 IDs
 - `src-tauri/src/journal.rs`: job journal for resuming interrupted ingests, partial-file cleanup
 - `src-tauri/src/history.rs`: which files were ingested before (with content fingerprints)
 - `src-tauri/src/menu.rs`: native menus and the quit-while-ingesting prompt

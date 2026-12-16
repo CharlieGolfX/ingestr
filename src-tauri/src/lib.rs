@@ -1,8 +1,10 @@
 pub mod avmeta;
+pub mod hashing;
 pub mod history;
 pub mod ingest;
 pub mod journal;
 pub mod media;
+pub mod mhl;
 mod menu;
 pub mod preview;
 pub mod raw;
@@ -188,6 +190,21 @@ async fn remove_partials(paths: Vec<String>) -> Result<usize, String> {
     blocking(move || journal::remove_partials(&paths)).await
 }
 
+/// Re-check a backup against a hash list (MHL, ASC MHL or Ingestr CSV). Progress is sent
+/// as "verify-progress" events.
+#[tauri::command]
+async fn verify_backup(app: tauri::AppHandle, path: String) -> Result<mhl::VerifyResult, String> {
+    blocking(move || mhl::verify(Path::new(&path), |p| {
+        let _ = app.emit("verify-progress", p);
+    }))
+    .await?
+}
+
+#[tauri::command]
+fn cancel_verify() {
+    mhl::cancel_verify();
+}
+
 #[tauri::command]
 fn cancel_ingest(job_id: String) {
     ingest::cancel(&job_id);
@@ -370,6 +387,8 @@ pub fn run() {
             discard_job,
             find_partials,
             remove_partials,
+            verify_backup,
+            cancel_verify,
             eject,
             connect_server,
             path_info,

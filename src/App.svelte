@@ -5,6 +5,7 @@
   import Inspector from "./lib/Inspector.svelte";
   import Settings from "./lib/Settings.svelte";
   import Sidebar from "./lib/Sidebar.svelte";
+  import VerifyDialog from "./lib/VerifyDialog.svelte";
   import Viewer from "./lib/Viewer.svelte";
   import { boot, toast, ui } from "./lib/store.svelte";
 
@@ -25,6 +26,7 @@
 </div>
 
 {#if ui.showSettings}<Settings />{/if}
+{#if ui.verify.open}<VerifyDialog />{/if}
 
 <div class="toasts">
   {#each ui.toasts as t (t.id)}

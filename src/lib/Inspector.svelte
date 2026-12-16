@@ -240,7 +240,7 @@
           Checksum
           <select bind:value={settings.hash}>
             <option value="xxh64">xxHash64 (fast, MHL)</option>
-            <option value="xxh3">XXH3 (fastest, no MHL)</option>
+            <option value="xxh3">XXH3 (fastest)</option>
             <option value="md5">MD5 (compatible)</option>
             <option value="sha1">SHA-1</option>
           </select>
@@ -254,8 +254,21 @@
       </div>
       <label class="toggle">
         <button class="switch" class:on={settings.mhl} onclick={() => (settings.mhl = !settings.mhl)} aria-label="MHL"></button>
-        <span>Write MHL + CSV report{#if settings.mhl && settings.hash === "xxh3"} <small>(CSV only: MHL doesn't support XXH3)</small>{/if}</span>
+        <span>Write MHL + CSV report</span>
       </label>
+      {#if settings.mhl}
+        <label class="field">
+          MHL format
+          <select bind:value={settings.mhlFormat}>
+            <option value="asc">ASC MHL (current standard)</option>
+            <option value="classic">Classic MHL v1.1 (older tools)</option>
+            <option value="both">Both</option>
+          </select>
+        </label>
+        {#if settings.mhlFormat === "classic" && settings.hash === "xxh3"}
+          <p class="note">Classic MHL can't hold XXH3 checksums, so only the CSV is written. Choose ASC MHL or another checksum to get an MHL.</p>
+        {/if}
+      {/if}
       <label class="toggle">
         <button class="switch" class:on={settings.skipExisting} onclick={() => (settings.skipExisting = !settings.skipExisting)} aria-label="Skip"></button>
         <span>Skip files already at destination</span>

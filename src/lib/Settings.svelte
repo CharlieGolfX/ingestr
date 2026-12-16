@@ -152,6 +152,11 @@
           <p class="note">Install ffmpeg with Homebrew (<code>brew install ffmpeg</code>) or point to it with the INGESTR_FFMPEG / INGESTR_FFPROBE environment variables.</p>
         </section>
         <section>
+          <h3>Verify a backup</h3>
+          <p class="note">Re-read a copy and check it against its MHL or CSV report, for example before wiping a card or months after a shoot.</p>
+          <button class="btn" onclick={() => ((ui.showSettings = false), (ui.verify = { open: true, path: "" }))}><Icon name="shield" size={13} /> Verify backup…</button>
+        </section>
+        <section>
           <h3>Unfinished files</h3>
           <p class="note">An ingest that was interrupted can leave hidden <code>.name.ingestrpart</code> files on a destination. They are incomplete and safe to delete.</p>
           <div class="row">

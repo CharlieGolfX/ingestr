@@ -25,6 +25,7 @@ export interface Settings {
   parallel: number;
   skipExisting: boolean;
   mhl: boolean;
+  mhlFormat: "asc" | "classic" | "both";
   includeSidecars: boolean;
   autoIngest: boolean;
   autoEject: boolean;
@@ -48,6 +49,7 @@ const DEFAULTS: Settings = {
   parallel: 2,
   skipExisting: true,
   mhl: true,
+  mhlFormat: "asc",
   includeSidecars: true,
   autoIngest: false,
   autoEject: false,
@@ -123,6 +125,8 @@ export const ui = $state({
   destInfo: {} as Record<string, PathInfo>,
   tools: { ffmpeg: null as string | null, ffprobe: null as string | null, platform: "" },
   showSettings: false,
+  /** "Verify Backup" dialog: open, with an optional hash list to check right away */
+  verify: { open: false, path: "" },
 });
 
 /**
@@ -391,6 +395,7 @@ export async function startIngest(opts: { auto?: boolean } = {}): Promise<boolea
       parallel: settings.parallel,
       skip_existing: settings.skipExisting,
       mhl: settings.mhl,
+      mhl_format: settings.mhlFormat,
       report_rel: p.reportRel,
     });
   } catch (e) {
@@ -531,6 +536,9 @@ export async function boot() {
         break;
       case "open-folder":
         pickFolder();
+        break;
+      case "verify":
+        ui.verify = { open: true, path: "" };
         break;
       case "view-grid":
         settings.view = "grid";

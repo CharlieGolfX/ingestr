@@ -70,6 +70,7 @@ fn req(id: &str, src_root: &Tmp, files: &[&str], dests: &[&Tmp]) -> IngestReques
         parallel: 2,
         skip_existing: true,
         mhl: true,
+        mhl_format: "both".into(),
         report_rel: "job".into(),
     }
 }
@@ -175,9 +176,11 @@ fn copies_to_two_destinations_verified_with_reports() {
         }
         assert!(files_named(&d.0, ".ingestrpart").is_empty(), "no partial files left");
         assert_eq!(files_named(&d.path("job"), ".csv").len(), 1);
-        assert_eq!(files_named(&d.path("job"), ".mhl").len(), 1);
+        assert_eq!(files_named(&d.path("job"), ".mhl").len(), 2, "classic MHL + one ASC MHL generation");
+        assert!(d.path("job/ascmhl/ascmhl_chain.xml").exists());
     }
-    let mhl = std::fs::read_to_string(&files_named(&d1.path("job"), ".mhl")[0]).unwrap();
+    let classic = files_named(&d1.path("job"), ".mhl").into_iter().find(|p| !p.to_string_lossy().contains("ascmhl")).unwrap();
+    let mhl = std::fs::read_to_string(classic).unwrap();
     assert!(mhl.contains("<xxhash64be>") && mhl.contains("<file>A002.MP4</file>"), "{mhl}");
 }
 
@@ -223,7 +226,9 @@ fn xxh3_writes_csv_but_no_mhl() {
     r.hash = "xxh3".into();
     assert_eq!(run(r)["ok"], 1);
     assert_eq!(files_named(&d.0, ".csv").len(), 1);
-    assert!(files_named(&d.0, ".mhl").is_empty(), "MHL v1.1 can't hold XXH3");
+    let mhls = files_named(&d.0, ".mhl");
+    assert_eq!(mhls.len(), 1, "only ASC MHL: classic MHL v1.1 can't hold XXH3");
+    assert!(std::fs::read_to_string(&mhls[0]).unwrap().contains("<xxh3 action=\"original\""));
 }
 
 #[test]

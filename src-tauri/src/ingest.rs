@@ -14,7 +14,9 @@
 //! * Network hiccups are retried with backoff; one failing destination never stops
 //!   the others.
 
+use crate::hashing::Hasher;
 use crate::history;
+use crate::mhl;
 use crate::journal;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -66,8 +68,15 @@ pub struct IngestRequest {
     pub parallel: usize,
     pub skip_existing: bool,
     pub mhl: bool,
+    /// "asc" (ASC MHL v2) | "classic" (MHL v1.1) | "both"
+    #[serde(default = "default_mhl_format")]
+    pub mhl_format: String,
     /// folder (relative to each destination) where reports are written
     pub report_rel: String,
+}
+
+fn default_mhl_format() -> String {
+    "asc".into()
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -217,43 +226,6 @@ pub fn pause(job: &str, p: bool) {
 }
 
 // ------------------------------------------------------------------ hashing
-
-enum Hasher {
-    X64(xxhash_rust::xxh64::Xxh64),
-    X3(Box<xxhash_rust::xxh3::Xxh3>),
-    Md5(md5::Md5),
-    Sha1(sha1::Sha1),
-}
-
-impl Hasher {
-    fn new(alg: &str) -> Self {
-        use md5::Digest;
-        match alg {
-            "xxh3" => Hasher::X3(Box::new(xxhash_rust::xxh3::Xxh3::new())),
-            "md5" => Hasher::Md5(md5::Md5::new()),
-            "sha1" => Hasher::Sha1(sha1::Sha1::new()),
-            _ => Hasher::X64(xxhash_rust::xxh64::Xxh64::new(0)),
-        }
-    }
-    fn update(&mut self, b: &[u8]) {
-        use md5::Digest;
-        match self {
-            Hasher::X64(h) => h.update(b),
-            Hasher::X3(h) => h.update(b),
-            Hasher::Md5(h) => h.update(b),
-            Hasher::Sha1(h) => h.update(b),
-        }
-    }
-    fn hex(self) -> String {
-        use md5::Digest;
-        match self {
-            Hasher::X64(h) => format!("{:016x}", h.digest()),
-            Hasher::X3(h) => format!("{:016x}", h.digest()),
-            Hasher::Md5(h) => h.finalize().iter().map(|b| format!("{b:02x}")).collect(),
-            Hasher::Sha1(h) => h.finalize().iter().map(|b| format!("{b:02x}")).collect(),
-        }
-    }
-}
 
 // ------------------------------------------------------------------ OS-level I/O helpers
 
@@ -1005,10 +977,6 @@ fn unique(p: &Path) -> PathBuf {
     p.to_path_buf()
 }
 
-fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
-}
-
 fn write_reports(dir: &Path, req: &IngestRequest, rows: &[&ReportRow], t0: Instant) -> io::Result<Vec<String>> {
     std::fs::create_dir_all(dir)?;
     let stamp = chrono::Utc::now();
@@ -1025,37 +993,30 @@ fn write_reports(dir: &Path, req: &IngestRequest, rows: &[&ReportRow], t0: Insta
     std::fs::write(&p, csv)?;
     out.push(p.to_string_lossy().to_string());
 
-    // MHL v1.1 (understood by Silverstack, ShotPut, Hedge, YoYotta, mhl-tool). The format only
-    // defines MD5, SHA-1 and xxHash, so XXH3 runs get the CSV alone rather than an MHL that
-    // other tools would reject.
-    let tag = match req.hash.as_str() {
-        "md5" => Some("md5"),
-        "sha1" => Some("sha1"),
-        "xxh64" => Some("xxhash64be"),
-        _ => None,
-    };
-    if let Some(tag) = tag {
-        let host = sysinfo::System::host_name().unwrap_or_default();
-        let user = std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_default();
-        let mut x = String::new();
-        x.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<hashlist version=\"1.1\">\n  <creatorinfo>\n");
-        x.push_str(&format!("    <username>{}</username>\n    <hostname>{}</hostname>\n", xml_escape(&user), xml_escape(&host)));
-        x.push_str(&format!("    <tool>Ingestr {}</tool>\n", env!("CARGO_PKG_VERSION")));
-        let start = stamp - chrono::Duration::milliseconds(t0.elapsed().as_millis() as i64);
-        x.push_str(&format!("    <startdate>{}</startdate>\n    <finishdate>{}</finishdate>\n", start.format("%Y-%m-%dT%H:%M:%SZ"), stamp.format("%Y-%m-%dT%H:%M:%SZ")));
-        x.push_str("  </creatorinfo>\n");
-        for r in rows.iter().filter(|r| r.status != "failed" && !r.hash.is_empty()) {
-            let rel = r.path.strip_prefix(dir).unwrap_or(&r.path).to_string_lossy().replace('\\', "/");
-            let md = chrono::DateTime::from_timestamp(r.mtime, 0).map(|d| d.format("%Y-%m-%dT%H:%M:%SZ").to_string()).unwrap_or_default();
-            x.push_str(&format!(
-                "  <hash>\n    <file>{}</file>\n    <size>{}</size>\n    <lastmodificationdate>{}</lastmodificationdate>\n    <{tag}>{}</{tag}>\n    <hashdate>{}</hashdate>\n  </hash>\n",
-                xml_escape(&rel), r.size, md, r.hash, stamp.format("%Y-%m-%dT%H:%M:%SZ")
-            ));
+    // Hash lists. ASC MHL v2 (the current standard; any of our checksums) and/or classic
+    // MHL v1.1 (older tools; MD5, SHA-1 and xxHash64 only).
+    let listed: Vec<mhl::Row> = rows
+        .iter()
+        .filter(|r| r.status != "failed" && !r.hash.is_empty())
+        .map(|r| mhl::Row {
+            rel: r.path.strip_prefix(dir).unwrap_or(&r.path).to_string_lossy().replace('\\', "/"),
+            size: r.size,
+            mtime: r.mtime,
+            hash: r.hash.clone(),
+        })
+        .collect();
+    let creator = mhl::Creator { start: stamp - chrono::Duration::milliseconds(t0.elapsed().as_millis() as i64), finish: stamp };
+    if !listed.is_empty() && matches!(req.mhl_format.as_str(), "asc" | "both") {
+        if let Some(p) = mhl::write_asc(dir, &listed, &req.hash, &creator)? {
+            out.push(p.to_string_lossy().to_string());
         }
-        x.push_str("</hashlist>\n");
-        let p = dir.join(format!("{base}.mhl"));
-        std::fs::write(&p, x)?;
-        out.push(p.to_string_lossy().to_string());
+    }
+    if !listed.is_empty() && matches!(req.mhl_format.as_str(), "classic" | "both") {
+        if let Some(x) = mhl::classic(&listed, &req.hash, &creator) {
+            let p = dir.join(format!("{base}.mhl"));
+            std::fs::write(&p, x)?;
+            out.push(p.to_string_lossy().to_string());
+        }
     }
     Ok(out)
 }

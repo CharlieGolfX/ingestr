@@ -8,6 +8,7 @@ use tauri::{AppHandle, Emitter, Runtime};
 pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let settings = MenuItemBuilder::with_id("settings", "Settings…").accelerator("CmdOrCtrl+,").build(app)?;
     let open_folder = MenuItemBuilder::with_id("open-folder", "Open Folder…").accelerator("CmdOrCtrl+O").build(app)?;
+    let verify = MenuItemBuilder::with_id("verify", "Verify Backup…").accelerator("CmdOrCtrl+Shift+V").build(app)?;
     let grid = MenuItemBuilder::with_id("view-grid", "as Grid").accelerator("CmdOrCtrl+Alt+1").build(app)?;
     let list = MenuItemBuilder::with_id("view-list", "as List").accelerator("CmdOrCtrl+Alt+2").build(app)?;
 
@@ -26,7 +27,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             .separator()
             .quit()
             .build()?;
-        let file = SubmenuBuilder::new(app, "File").item(&open_folder).separator().close_window().build()?;
+        let file = SubmenuBuilder::new(app, "File").item(&open_folder).item(&verify).separator().close_window().build()?;
         let edit = SubmenuBuilder::new(app, "Edit").undo().redo().separator().cut().copy().paste().select_all().build()?;
         let view = SubmenuBuilder::new(app, "View").item(&grid).item(&list).separator().fullscreen().build()?;
         let window = SubmenuBuilder::new(app, "Window").minimize().maximize().build()?;
@@ -38,6 +39,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         let quit = MenuItemBuilder::with_id("quit", "Quit").accelerator("CmdOrCtrl+Q").build(app)?;
         let file = SubmenuBuilder::new(app, "File")
             .item(&open_folder)
+            .item(&verify)
             .separator()
             .item(&settings)
             .separator()
@@ -52,7 +54,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
 pub fn on_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
     match id {
         "quit" => app.exit(0),
-        "settings" | "open-folder" | "view-grid" | "view-list" => {
+        "settings" | "open-folder" | "verify" | "view-grid" | "view-list" => {
             let _ = app.emit("menu", id);
         }
         _ => {}
