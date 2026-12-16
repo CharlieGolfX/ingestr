@@ -1,6 +1,7 @@
 pub mod avmeta;
 pub mod history;
 pub mod ingest;
+pub mod journal;
 pub mod media;
 mod menu;
 pub mod preview;
@@ -143,6 +144,48 @@ fn start_ingest(app: tauri::AppHandle, req: ingest::IngestRequest) -> Result<(),
         let _ = app.emit(name, v);
     });
     ingest::start(emit, req)
+}
+
+/// Interrupted ingests from an earlier session (crash or quit mid-ingest).
+#[tauri::command]
+async fn pending_jobs() -> Result<Vec<ingest::IngestRequest>, String> {
+    blocking(journal::pending).await
+}
+
+/// Re-run an interrupted ingest. Files that are already verified at the destination are
+/// skipped, so only what was missing gets copied.
+#[tauri::command]
+fn resume_job(app: tauri::AppHandle, job_id: String) -> Result<ingest::IngestRequest, String> {
+    let mut req = journal::load(&job_id).ok_or("This interrupted ingest can no longer be found")?;
+    if let Some(missing) = req.files.iter().find(|f| !Path::new(&f.src).exists()) {
+        let src = if req.source_root.is_empty() { missing.src.clone() } else { req.source_root.clone() };
+        return Err(format!("Can't resume yet: {src} is not available. Insert the card or connect the drive, then try again."));
+    }
+    req.skip_existing = true;
+    let out = req.clone();
+    start_ingest(app, req)?;
+    Ok(out)
+}
+
+#[tauri::command]
+async fn discard_job(job_id: String) -> Result<usize, String> {
+    blocking(move || journal::discard(&job_id)).await
+}
+
+#[tauri::command]
+async fn find_partials(roots: Vec<String>) -> Result<Vec<journal::Partial>, String> {
+    if ingest::running_jobs() > 0 {
+        return Err("Wait until running ingests finish: their unfinished files are in use.".into());
+    }
+    blocking(move || journal::find_partials(&roots)).await
+}
+
+#[tauri::command]
+async fn remove_partials(paths: Vec<String>) -> Result<usize, String> {
+    if ingest::running_jobs() > 0 {
+        return Err("Wait until running ingests finish: their unfinished files are in use.".into());
+    }
+    blocking(move || journal::remove_partials(&paths)).await
 }
 
 #[tauri::command]
@@ -289,6 +332,7 @@ pub fn run() {
             let cache = app.path().app_cache_dir().unwrap_or_else(|_| std::env::temp_dir().join("ingestr"));
             let data = app.path().app_data_dir().unwrap_or_else(|_| std::env::temp_dir().join("ingestr"));
             preview::init(cache);
+            journal::init(data.join("jobs"));
             history::init(data);
 
             // Volume watcher: emits whenever cards/shares come or go (+ periodic free-space refresh).
@@ -321,6 +365,11 @@ pub fn run() {
             start_ingest,
             cancel_ingest,
             pause_ingest,
+            pending_jobs,
+            resume_job,
+            discard_job,
+            find_partials,
+            remove_partials,
             eject,
             connect_server,
             path_info,

@@ -2,7 +2,7 @@
   import Icon from "./Icon.svelte";
   import { api } from "./api";
   import { bytes, eta, speed } from "./format";
-  import { ui } from "./store.svelte";
+  import { discardPending, resumePending, ui } from "./store.svelte";
 
   let open = $state(true);
   let expanded = $state<string | null>(null);
@@ -19,12 +19,14 @@
   }
 </script>
 
-{#if ui.jobs.length}
+{#if ui.jobs.length || ui.pending.length}
   <div class="activity" class:open>
     <button class="bar" onclick={() => (open = !open)}>
       <span class="chev" class:rot={open}><Icon name="chevron" size={13} /></span>
       <span class="title">Activity</span>
-      {#if running.length}
+      {#if ui.pending.length && !running.length}
+        <span class="warn-t">{ui.pending.length} interrupted</span>
+      {:else if running.length}
         <span class="live"><span class="dot"></span>{running.length} running · {speed(totalSpeed)}</span>
       {:else}
         <span class="muted">{ui.jobs.length} finished</span>
@@ -45,6 +47,22 @@
     </button>
     {#if open}
       <div class="jobs">
+        {#each ui.pending as r (r.job_id)}
+          <div class="job interrupted">
+            <div class="line1">
+              <span class="st"><span class="bad"><Icon name="warn" size={14} /></span></span>
+              <span class="label">{r.label.replace(/_/g, " · ")}</span>
+              <span class="tag">interrupted</span>
+              <span class="to">→ {r.destinations.map((d) => d.split(/[\\/]/).filter(Boolean).pop()).join(" + ")}</span>
+              <span class="spacer"></span>
+              <button class="btn" onclick={() => resumePending(r)}><Icon name="play" size={12} /> Resume</button>
+              <button class="btn ghost" title="Forget this ingest and remove its unfinished files" onclick={() => discardPending(r)}>Discard</button>
+            </div>
+            <div class="line2">
+              Stopped before finishing ({r.files.filter((f) => f.record).length} files{r.source_root ? ` from ${r.source_root}` : ""}). Resume copies only what is missing.
+            </div>
+          </div>
+        {/each}
         {#each ui.jobs as j (j.id)}
           {@const p = j.progress}
           {@const copyPct = p && p.total ? (p.copied / p.total) * 100 : 0}
@@ -112,6 +130,10 @@
 {/if}
 
 <style>
+  .warn-t {
+    color: var(--accent);
+    font-size: 12px;
+  }
   .activity {
     flex: none;
     border-top: 1px solid var(--line);

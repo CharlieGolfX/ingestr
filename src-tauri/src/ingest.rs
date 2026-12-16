@@ -15,6 +15,7 @@
 //!   the others.
 
 use crate::history;
+use crate::journal;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -37,7 +38,7 @@ const CHUNK: usize = 8 * 1024 * 1024;
 const QUEUE_DEPTH: usize = 6;
 const RETRIES: usize = 3;
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IngestFile {
     pub src: String,
     /// destination path relative to each destination root, '/'-separated
@@ -49,10 +50,13 @@ fn yes() -> bool {
     true
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IngestRequest {
     pub job_id: String,
     pub label: String,
+    /// source folder/card the files come from (shown when offering to resume)
+    #[serde(default)]
+    pub source_root: String,
     pub files: Vec<IngestFile>,
     pub destinations: Vec<String>,
     /// "none" | "size" | "hash"
@@ -137,8 +141,17 @@ pub fn running_jobs() -> usize {
     jobs().lock().len()
 }
 
+pub fn is_running(job_id: &str) -> bool {
+    jobs().lock().contains_key(job_id)
+}
+
+/// Set when the app quits mid-ingest: cancelled jobs then keep their journal so they can be
+/// resumed on the next launch.
+static QUITTING: AtomicBool = AtomicBool::new(false);
+
 /// Cancel every running ingest (used when the user quits anyway).
 pub fn cancel_all() {
+    QUITTING.store(true, SeqCst);
     for s in jobs().lock().values() {
         s.cancel.store(true, SeqCst);
         s.pause.store(false, SeqCst);
@@ -315,12 +328,12 @@ fn create_write(p: &Path) -> io::Result<File> {
     Ok(f)
 }
 
-fn part_path(final_path: &Path) -> PathBuf {
+pub(crate) fn part_path(final_path: &Path) -> PathBuf {
     let name = final_path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     final_path.with_file_name(format!(".{name}.ingestrpart"))
 }
 
-fn join_rel(root: &str, rel: &str) -> PathBuf {
+pub(crate) fn join_rel(root: &str, rel: &str) -> PathBuf {
     let mut p = PathBuf::from(root);
     for c in rel.split('/') {
         if c.is_empty() || c == "." || c == ".." {
@@ -565,10 +578,12 @@ pub fn start(app: Emit, req: IngestRequest) -> Result<(), String> {
     });
     let id = req.job_id.clone();
     jobs().lock().insert(id.clone(), sh.clone());
+    journal::save(&req);
     update_keep_awake();
     if let Err(e) = std::thread::Builder::new().name(format!("ingest-{id}")).spawn(move || run(app, req, sh, sizes, total)) {
         // Don't leave a job registered that never runs (it would block quitting).
         jobs().lock().remove(&id);
+        journal::remove(&id);
         update_keep_awake();
         return Err(e.to_string());
     }
@@ -955,6 +970,10 @@ fn run(app: Emit, req: IngestRequest, sh: Arc<Shared>, sizes: Vec<u64>, total: u
             errors,
         },
     );
+    // Keep the journal only when the app is quitting mid-ingest, so it can be resumed.
+    if !(cancelled && QUITTING.load(SeqCst)) {
+        journal::remove(&req.job_id);
+    }
     jobs().lock().remove(&req.job_id);
     update_keep_awake();
 }

@@ -26,6 +26,39 @@
     toast("Ingest history cleared", "ok");
   }
 
+  // ---- leftover partial files on destinations
+  let partials = $state<{ path: string; size: number }[] | null>(null);
+  let searching = $state(false);
+  const partialBytes = $derived((partials ?? []).reduce((a, p) => a + p.size, 0));
+
+  async function findPartials() {
+    const roots = settings.destinations.map((d) => d.path);
+    if (!roots.length) {
+      toast("Add a destination first", "error");
+      return;
+    }
+    searching = true;
+    try {
+      partials = await api.findPartials(roots);
+    } catch (e) {
+      toast(String(e), "error", 7000);
+    } finally {
+      searching = false;
+    }
+  }
+
+  async function removePartials() {
+    if (!partials?.length) return;
+    if (!confirm(`Delete ${partials.length} unfinished file(s) (${bytes(partialBytes)})? They are incomplete copies and can't be used.`)) return;
+    try {
+      const n = await api.removePartials(partials.map((p) => p.path));
+      toast(`Removed ${n} unfinished file${n === 1 ? "" : "s"}`, "ok");
+      partials = null;
+    } catch (e) {
+      toast(String(e), "error", 7000);
+    }
+  }
+
   function onKey(e: KeyboardEvent) {
     if (e.key === "Escape") {
       e.stopPropagation();
@@ -117,6 +150,21 @@
           </div>
           <div class="kv"><span>Platform</span><span>{ui.tools.platform}</span></div>
           <p class="note">Install ffmpeg with Homebrew (<code>brew install ffmpeg</code>) or point to it with the INGESTR_FFMPEG / INGESTR_FFPROBE environment variables.</p>
+        </section>
+        <section>
+          <h3>Unfinished files</h3>
+          <p class="note">An ingest that was interrupted can leave hidden <code>.name.ingestrpart</code> files on a destination. They are incomplete and safe to delete.</p>
+          <div class="row">
+            <button class="btn" onclick={findPartials} disabled={searching}><Icon name="search" size={13} /> {searching ? "Searching…" : "Find on destinations"}</button>
+            {#if partials}
+              {#if partials.length}
+                <span class="found">{partials.length} found · {bytes(partialBytes)}</span>
+                <button class="btn" onclick={removePartials}><Icon name="trash" size={13} /> Remove</button>
+              {:else}
+                <span class="found ok">None found</span>
+              {/if}
+            {/if}
+          </div>
         </section>
         <section>
           <h3>Ingest history</h3>
@@ -271,6 +319,15 @@
   }
   .bad {
     color: var(--err);
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .found {
+    font-size: 12px;
+    color: var(--text-2);
   }
   footer {
     display: flex;

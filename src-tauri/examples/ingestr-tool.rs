@@ -107,6 +107,7 @@ fn main() {
                 ingest::IngestRequest {
                     job_id: "bench".into(),
                     label: "bench".into(),
+                    source_root: src.clone(),
                     files,
                     destinations: dests.clone(),
                     verify,

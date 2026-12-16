@@ -128,6 +128,8 @@ export interface DoneEvent {
 export interface IngestRequest {
   job_id: string;
   label: string;
+  /** source card/folder, shown when offering to resume an interrupted ingest */
+  source_root: string;
   files: { src: string; rel: string; record: boolean }[];
   destinations: string[];
   verify: "none" | "size" | "hash";
@@ -149,6 +151,11 @@ export const api = {
   prefetch: (paths: string[]) => invoke<void>("prefetch_thumbs", { paths }),
   clearPrefetch: () => invoke<void>("clear_prefetch"),
   startIngest: (req: IngestRequest) => invoke<void>("start_ingest", { req }),
+  pendingJobs: () => invoke<IngestRequest[]>("pending_jobs"),
+  resumeJob: (jobId: string) => invoke<IngestRequest>("resume_job", { jobId }),
+  discardJob: (jobId: string) => invoke<number>("discard_job", { jobId }),
+  findPartials: (roots: string[]) => invoke<{ path: string; size: number }[]>("find_partials", { roots }),
+  removePartials: (paths: string[]) => invoke<number>("remove_partials", { paths }),
   cancelIngest: (jobId: string) => invoke<void>("cancel_ingest", { jobId }),
   pauseIngest: (jobId: string, paused: boolean) => invoke<void>("pause_ingest", { jobId, paused }),
   eject: (mount: string) => invoke<void>("eject", { mount }),

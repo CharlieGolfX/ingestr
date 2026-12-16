@@ -1,6 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { SvelteSet } from "svelte/reactivity";
-import { api, type DoneEvent, type FileEntry, type FileEvent, type Kind, type PathInfo, type Progress, type ScanResult, type Volume } from "./api";
+import { api, type DoneEvent, type FileEntry, type FileEvent, type IngestRequest, type Kind, type PathInfo, type Progress, type ScanResult, type Volume } from "./api";
 import { bytes, speed } from "./format";
 import { plan } from "./template";
 
@@ -117,6 +117,8 @@ export const ui = $state({
   anchor: -1,
   viewer: null as string | null,
   jobs: [] as Job[],
+  /** ingests interrupted in an earlier session (crash or quit), offered for resume */
+  pending: [] as IngestRequest[],
   toasts: [] as Toast[],
   destInfo: {} as Record<string, PathInfo>,
   tools: { ffmpeg: null as string | null, ffprobe: null as string | null, platform: "" },
@@ -381,6 +383,7 @@ export async function startIngest(opts: { auto?: boolean } = {}): Promise<boolea
     await api.startIngest({
       job_id: id,
       label: [settings.project, cardLabel()].filter(Boolean).join("_") || "ingest",
+      source_root: ui.source,
       files: p.files,
       destinations: dests,
       verify: settings.verify,
@@ -412,6 +415,44 @@ export async function startIngest(opts: { auto?: boolean } = {}): Promise<boolea
     auto: !!opts.auto,
   });
   return true;
+}
+
+/** Re-run an interrupted ingest; already verified files are skipped. */
+export async function resumePending(req: IngestRequest) {
+  try {
+    const r = await api.resumeJob(req.job_id);
+    ui.pending = ui.pending.filter((p) => p.job_id !== req.job_id);
+    const vol = ui.volumes.find((v) => v.mount === r.source_root);
+    ui.jobs.unshift({
+      id: r.job_id,
+      label: r.label.replace(/_/g, " · "),
+      sourceRoot: r.source_root,
+      mount: vol && vol.ejectable ? vol.mount : null,
+      fileCount: r.files.filter((f) => f.record).length,
+      bytes: 0,
+      destinations: r.destinations,
+      status: "running",
+      progress: null,
+      done: null,
+      failures: [],
+      started: Date.now(),
+      auto: false,
+    });
+    toast(`Resuming ${r.label}: files already copied are skipped`, "info");
+  } catch (e) {
+    toast(String(e), "error", 9000);
+  }
+}
+
+/** Forget an interrupted ingest and remove the unfinished files it left behind. */
+export async function discardPending(req: IngestRequest) {
+  try {
+    const n = await api.discardJob(req.job_id);
+    ui.pending = ui.pending.filter((p) => p.job_id !== req.job_id);
+    toast(n ? `Discarded. Removed ${n} unfinished file${n === 1 ? "" : "s"}.` : "Discarded", "ok");
+  } catch (e) {
+    toast(String(e), "error");
+  }
 }
 
 export async function ejectVolume(v: Volume) {
@@ -501,6 +542,7 @@ export async function boot() {
   });
 
   onVolumes(await api.listVolumes().catch(() => []));
+  ui.pending = await api.pendingJobs().catch(() => []);
   await listen<Volume[]>("volumes", (e) => onVolumes(e.payload));
 
   await listen<Progress>("ingest-progress", (e) => {
