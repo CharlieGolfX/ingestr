@@ -182,6 +182,11 @@ export const api = {
   removePartials: (paths: string[]) => invoke<number>("remove_partials", { paths }),
   verifyBackup: (path: string) => invoke<VerifyResult>("verify_backup", { path }),
   cancelVerify: () => invoke<void>("cancel_verify"),
+  handOff: (h: { folders: string[]; reports: string[]; label: string; files: number; reveal: boolean; open_with: string; script: string }) =>
+    invoke<string[]>("hand_off", { h }),
+  makeProxies: (req: { task_id: string; dest_root: string; folder_rel: string; rels: string[]; format: "h264" | "prores" }) =>
+    invoke<void>("make_proxies", { req }),
+  cancelProxies: (taskId: string) => invoke<void>("cancel_proxies", { taskId }),
   cancelIngest: (jobId: string) => invoke<void>("cancel_ingest", { jobId }),
   pauseIngest: (jobId: string, paused: boolean) => invoke<void>("pause_ingest", { jobId, paused }),
   eject: (mount: string) => invoke<void>("eject", { mount }),

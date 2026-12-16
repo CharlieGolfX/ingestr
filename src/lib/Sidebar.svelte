@@ -3,7 +3,7 @@
   import Icon from "./Icon.svelte";
   import { bytes } from "./format";
   import type { Volume } from "./api";
-  import { addDestination, currentScan, ejectVolume, openFolder, openSource, scans, settings, ui } from "./store.svelte";
+  import { addDestination, currentScan, ejectVolume, enabledDestinations, ingestNew, openFolder, openSource, scans, settings, ui } from "./store.svelte";
 
   const cards = $derived(ui.volumes.filter((v) => v.kind === "camera" || v.kind === "removable"));
   const network = $derived(ui.volumes.filter((v) => v.kind === "network"));
@@ -61,6 +61,16 @@
             <div class="sub">{v.hint ?? v.fs.toUpperCase()} · {bytes(v.total - v.free)} of {bytes(v.total)}</div>
             <div class="bar"><i style="width:{used(v)}%"></i></div>
           </div>
+          {#if n && v.kind === "camera" && !busy(v.mount) && enabledDestinations().length}
+            <button
+              class="eject go"
+              title="Ingest the {n} new files from {v.name} now, without changing what's on screen"
+              onclick={(e) => {
+                e.stopPropagation();
+                ingestNew(v);
+              }}><Icon name="download" size={14} /></button
+            >
+          {/if}
           {#if v.ejectable}
             <button
               class="eject"
@@ -171,6 +181,9 @@
 </aside>
 
 <style>
+  .eject.go {
+    color: var(--accent);
+  }
   .sidebar {
     display: flex;
     flex-direction: column;

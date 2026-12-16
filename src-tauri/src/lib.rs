@@ -5,6 +5,7 @@ pub mod ingest;
 pub mod journal;
 pub mod media;
 pub mod mhl;
+pub mod postprocess;
 mod menu;
 pub mod preview;
 pub mod raw;
@@ -205,6 +206,25 @@ fn cancel_verify() {
     mhl::cancel_verify();
 }
 
+/// Hand a finished ingest to another app or a script. Returns problems to show.
+#[tauri::command]
+fn hand_off(h: postprocess::HandOff) -> Vec<String> {
+    postprocess::hand_off(&h)
+}
+
+#[tauri::command]
+fn make_proxies(app: tauri::AppHandle, req: postprocess::ProxyRequest) -> Result<(), String> {
+    let emit: ingest::Emit = std::sync::Arc::new(move |name: &str, v: serde_json::Value| {
+        let _ = app.emit(name, v);
+    });
+    postprocess::start_proxies(emit, req)
+}
+
+#[tauri::command]
+fn cancel_proxies(task_id: String) {
+    postprocess::cancel_proxies(&task_id);
+}
+
 #[tauri::command]
 fn cancel_ingest(job_id: String) {
     ingest::cancel(&job_id);
@@ -389,6 +409,9 @@ pub fn run() {
             remove_partials,
             verify_backup,
             cancel_verify,
+            hand_off,
+            make_proxies,
+            cancel_proxies,
             eject,
             connect_server,
             path_info,

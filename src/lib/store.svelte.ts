@@ -55,6 +55,11 @@ export interface Settings {
   selectNewOnOpen: boolean;
   notifyOnFinish: boolean;
   writeRatingsXmp: boolean;
+  afterReveal: boolean;
+  afterOpenWith: string;
+  afterScript: string;
+  proxies: boolean;
+  proxyFormat: "h264" | "prores";
   presets: Preset[];
   activePreset: string | null;
   sources: string[];
@@ -82,6 +87,11 @@ const DEFAULTS: Settings = {
   selectNewOnOpen: true,
   notifyOnFinish: true,
   writeRatingsXmp: true,
+  afterReveal: false,
+  afterOpenWith: "",
+  afterScript: "",
+  proxies: false,
+  proxyFormat: "h264",
   presets: [],
   activePreset: null,
   sources: [],
@@ -125,6 +135,22 @@ export interface Job {
   failures: FileEvent[];
   started: number;
   auto: boolean;
+  /** ingest folder relative to each destination (where reports go) */
+  folderRel?: string;
+  /** copied video files relative to each destination, for proxies */
+  videoRels?: string[];
+}
+
+/** Background work after an ingest (proxy generation), shown in Activity. */
+export interface Task {
+  id: string;
+  label: string;
+  done: number;
+  total: number;
+  current: string;
+  status: "running" | "done" | "failed" | "cancelled";
+  errors: string[];
+  folder: string;
 }
 
 export interface Toast {
@@ -149,6 +175,7 @@ export const ui = $state({
   anchor: -1,
   viewer: null as string | null,
   jobs: [] as Job[],
+  tasks: [] as Task[],
   /** ingests interrupted in an earlier session (crash or quit), offered for resume */
   pending: [] as IngestRequest[],
   toasts: [] as Toast[],
@@ -454,16 +481,16 @@ export function removeDestination(id: string) {
   if (i >= 0) settings.destinations.splice(i, 1);
 }
 
-function cardLabel(): string {
-  const v = currentVolume();
-  return v?.name ?? sourceName(ui.source);
+function cardLabel(source: string | null = ui.source): string {
+  const v = ui.volumes.find((v) => v.mount === source);
+  return v?.name ?? sourceName(source);
 }
 
-export function buildPlan(files: FileEntry[]) {
-  const root = ui.source ?? "";
+export function buildPlan(files: FileEntry[], source: string | null = ui.source) {
+  const root = source ?? "";
   return plan(
     files,
-    { project: settings.project, card: cardLabel(), camera: settings.camera, now: new Date() },
+    { project: settings.project, card: cardLabel(source), camera: settings.camera, now: new Date() },
     {
       folderTemplate: settings.folderTemplate,
       keepStructure: settings.keepStructure,
@@ -475,9 +502,20 @@ export function buildPlan(files: FileEntry[]) {
 }
 
 export async function startIngest(opts: { auto?: boolean } = {}): Promise<boolean> {
-  const files = selectedFiles();
+  if (!ui.source) {
+    toast("Select files to ingest", "error");
+    return false;
+  }
+  return ingestFiles(ui.source, selectedFiles(), opts);
+}
+
+/**
+ * Start an ingest of `files` from `source`. Doesn't depend on what is on screen, so several
+ * cards can be ingested at once (and auto-ingest can't mix up two cards inserted together).
+ */
+export async function ingestFiles(source: string, files: FileEntry[], opts: { auto?: boolean } = {}): Promise<boolean> {
   const dests = enabledDestinations().map((d) => d.path);
-  if (!ui.source || !files.length) {
+  if (!files.length) {
     toast("Select files to ingest", "error");
     return false;
   }
@@ -485,17 +523,18 @@ export async function startIngest(opts: { auto?: boolean } = {}): Promise<boolea
     toast("Add a destination in the right panel", "error");
     return false;
   }
-  const p = buildPlan(files);
+  const p = buildPlan(files, source);
   const xmp = settings.writeRatingsXmp ? ratingSidecars(files, p.files) : [];
   const id = crypto.randomUUID().slice(0, 8);
-  const label = [settings.project, cardLabel()].filter(Boolean).join(" · ") || "Ingest";
+  const card = cardLabel(source);
+  const label = [settings.project, card].filter(Boolean).join(" · ") || "Ingest";
   const total = files.reduce((a, f) => a + f.size + (settings.includeSidecars ? f.sidecar_bytes : 0), 0);
-  const vol = currentVolume();
+  const vol = ui.volumes.find((v) => v.mount === source);
   try {
     await api.startIngest({
       job_id: id,
-      label: [settings.project, cardLabel()].filter(Boolean).join("_") || "ingest",
-      source_root: ui.source,
+      label: [settings.project, card].filter(Boolean).join("_") || "ingest",
+      source_root: source,
       files: p.files,
       destinations: dests,
       verify: settings.verify,
@@ -513,10 +552,11 @@ export async function startIngest(opts: { auto?: boolean } = {}): Promise<boolea
     if (opts.auto) notify("Auto-ingest did not start", String(e));
     return false;
   }
+  const videos = new Set(files.filter((f) => f.kind === "video").map((f) => f.path));
   ui.jobs.unshift({
     id,
     label,
-    sourceRoot: ui.source,
+    sourceRoot: source,
     mount: vol && vol.ejectable ? vol.mount : null,
     fileCount: files.length,
     bytes: total,
@@ -527,8 +567,60 @@ export async function startIngest(opts: { auto?: boolean } = {}): Promise<boolea
     failures: [],
     started: Date.now(),
     auto: !!opts.auto,
+    folderRel: p.reportRel,
+    videoRels: p.files.filter((f) => videos.has(f.src)).map((f) => f.rel),
   });
   return true;
+}
+
+/** Ingest a card's new media without opening it (sidebar button and auto-ingest). */
+export async function ingestNew(v: Volume, opts: { auto?: boolean } = {}) {
+  let s = scans[v.mount];
+  try {
+    if (!s || opts.auto) s = scans[v.mount] = await api.scan(v.mount, "", true);
+  } catch (e) {
+    toast(`${v.name}: ${e}`, "error");
+    return;
+  }
+  const fresh = s.files.filter((f) => !f.ingested && matchesFilter(f, "media"));
+  if (!fresh.length) {
+    toast(`${v.name}: nothing new to ingest`, "info");
+    if (opts.auto && settings.autoEject) ejectVolume(v);
+    return;
+  }
+  if (await ingestFiles(v.mount, fresh, opts)) toast(`${opts.auto ? "Auto-ingesting" : "Ingesting"} ${fresh.length} new files from ${v.name}`, "info");
+}
+
+// ------------------------------------------------------------------ after ingest
+
+const joinPath = (root: string, rel: string) => (rel ? `${root.replace(/[\\/]+$/, "")}/${rel}` : root);
+
+/** Hand-off (reveal / open with / script) and proxies, once an ingest has finished cleanly. */
+async function afterIngest(j: Job, d: DoneEvent) {
+  const folders = j.destinations.map((dest) => joinPath(dest, j.folderRel ?? ""));
+  if (settings.afterReveal || settings.afterOpenWith.trim() || settings.afterScript.trim()) {
+    const problems = await api
+      .handOff({
+        folders,
+        reports: d.reports,
+        label: j.label,
+        files: d.ok + d.skipped,
+        reveal: settings.afterReveal,
+        open_with: settings.afterOpenWith,
+        script: settings.afterScript,
+      })
+      .catch((e) => [String(e)]);
+    for (const p of problems) toast(p, "error", 8000);
+  }
+  if (settings.proxies && j.videoRels?.length) {
+    const id = `px-${j.id}`;
+    try {
+      await api.makeProxies({ task_id: id, dest_root: j.destinations[0], folder_rel: j.folderRel ?? "", rels: j.videoRels, format: settings.proxyFormat });
+      ui.tasks.unshift({ id, label: `Proxies · ${j.label}`, done: 0, total: j.videoRels.length, current: "", status: "running", errors: [], folder: "" });
+    } catch (e) {
+      toast(String(e), "error", 9000);
+    }
+  }
 }
 
 /** Re-run an interrupted ingest; already verified files are skipped. */
@@ -654,6 +746,7 @@ export async function boot() {
       toast(`${v.name} connected${v.hint ? ` · ${v.hint}` : ""}`, "info");
       if (v.kind === "camera" && settings.autoIngest && enabledDestinations().length) {
         autoIngest(v);
+        if (settings.autoOpenCards && !ui.source) openSource(v.mount);
       } else if (settings.autoOpenCards && v.kind === "camera") {
         openSource(v.mount);
       }
@@ -702,6 +795,19 @@ export async function boot() {
     }
   });
 
+  await listen<{ task_id: string; done: number; total: number; current: string }>("proxy-progress", (e) => {
+    const t = ui.tasks.find((t) => t.id === e.payload.task_id);
+    if (t) Object.assign(t, { done: e.payload.done, total: e.payload.total, current: e.payload.current });
+  });
+  await listen<{ task_id: string; ok: number; failed: number; errors: string[]; cancelled: boolean; folder: string }>("proxy-done", (e) => {
+    const t = ui.tasks.find((t) => t.id === e.payload.task_id);
+    if (!t) return;
+    Object.assign(t, { done: e.payload.ok + e.payload.failed, current: "", errors: e.payload.errors, folder: e.payload.folder });
+    t.status = e.payload.cancelled ? "cancelled" : e.payload.failed ? "failed" : "done";
+    if (t.status === "done") toast(`✓ ${e.payload.ok} proxies ready`, "ok");
+    else if (t.status === "failed") toast(`${e.payload.failed} proxies failed — see Activity`, "error", 8000);
+  });
+
   await listen<DoneEvent>("ingest-done", async (e) => {
     const d = e.payload;
     const j = ui.jobs.find((j) => j.id === d.job_id);
@@ -714,6 +820,7 @@ export async function boot() {
       const msg = `${d.ok} files${d.skipped ? `, ${d.skipped} already there` : ""} · ${bytes(d.bytes)} · ${rate}`;
       toast(`✓ ${j.label}: ${msg}`, "ok", 7000);
       notify("Ingest complete", `${j.label}: ${msg}`);
+      afterIngest(j, d);
       if (settings.autoEject && j.mount && !ui.jobs.some((o) => o.status === "running" && o.mount === j.mount)) {
         const v = ui.volumes.find((v) => v.mount === j.mount);
         if (v) ejectVolume(v);
@@ -725,17 +832,6 @@ export async function boot() {
   });
 }
 
-async function autoIngest(v: Volume) {
-  await openSource(v.mount, { rescan: true });
-  const s = scans[v.mount];
-  if (!s) return;
-  selection.clear();
-  for (const f of s.files) if (!f.ingested && matchesFilter(f, "media")) selection.add(f.path);
-  if (!selection.size) {
-    toast(`${v.name}: nothing new to ingest`, "info");
-    if (settings.autoEject) ejectVolume(v);
-    return;
-  }
-  const ok = await startIngest({ auto: true });
-  if (ok) toast(`Auto-ingesting ${selection.size} new files from ${v.name}`, "info");
+function autoIngest(v: Volume) {
+  return ingestNew(v, { auto: true });
 }

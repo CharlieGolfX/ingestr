@@ -5,11 +5,12 @@
   import { bytes, dateTime } from "./format";
   import { settings, toast, ui } from "./store.svelte";
 
-  type Tab = "general" | "cards" | "tools";
+  type Tab = "general" | "cards" | "after" | "tools";
   let tab = $state<Tab>("general");
   const TABS: { k: Tab; label: string; icon: string }[] = [
     { k: "general", label: "General", icon: "gear" },
     { k: "cards", label: "Cards & automation", icon: "card" },
+    { k: "after", label: "After ingest", icon: "bolt" },
     { k: "tools", label: "Tools & data", icon: "shield" },
   ];
 
@@ -58,6 +59,20 @@
       toast(String(e), "error", 7000);
     }
   }
+
+  async function chooseApp() {
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const mac = ui.tools.platform === "macos";
+    const p = await open({
+      multiple: false,
+      directory: false,
+      title: "Choose the app to open the ingest folder with",
+      defaultPath: mac ? "/Applications" : undefined,
+      filters: mac ? [{ name: "Applications", extensions: ["app"] }] : ui.tools.platform === "windows" ? [{ name: "Programs", extensions: ["exe"] }] : undefined,
+    });
+    if (typeof p === "string") settings.afterOpenWith = p;
+  }
+  const appName = $derived(settings.afterOpenWith.split(/[\\/]/).filter(Boolean).pop()?.replace(/\.app$/, "") ?? "");
 
   function onKey(e: KeyboardEvent) {
     if (e.key === "Escape") {
@@ -144,6 +159,46 @@
             <span>Eject the card after a successful ingest</span>
           </label>
           <p class="note">These apply to recognised camera cards. Other drives and folders are browsed folder by folder and never ingested automatically.</p>
+        </section>
+      {:else if tab === "after"}
+        <section>
+          <h3>Hand-off</h3>
+          <p class="note">Runs when an ingest finishes without errors. "Ingest folder" is the folder this ingest created on the first destination.</p>
+          <label class="toggle">
+            <button class="switch" class:on={settings.afterReveal} onclick={() => (settings.afterReveal = !settings.afterReveal)} aria-label="Reveal"></button>
+            <span>Show the ingest folder in {ui.tools.platform === "macos" ? "Finder" : ui.tools.platform === "windows" ? "Explorer" : "the file manager"}</span>
+          </label>
+          <div class="app-row">
+            <span>Open the ingest folder with</span>
+            {#if settings.afterOpenWith}
+              <code title={settings.afterOpenWith}>{appName}</code>
+              <button class="btn ghost" onclick={() => (settings.afterOpenWith = "")}>Clear</button>
+            {:else}
+              <button class="btn" onclick={chooseApp}>Choose app…</button>
+            {/if}
+          </div>
+          <label class="field">
+            Run a command
+            <input type="text" class="mono" bind:value={settings.afterScript} placeholder={ui.tools.platform === "windows" ? "e.g. C:\\tools\\backup.bat" : "e.g. ~/bin/notify-team.sh"} spellcheck="false" />
+          </label>
+          <p class="note">Runs in the ingest folder with <code>INGESTR_FOLDER</code>, <code>INGESTR_FOLDERS</code> (every destination), <code>INGESTR_REPORTS</code>, <code>INGESTR_LABEL</code> and <code>INGESTR_FILES</code> set. Ingestr doesn't wait for it to finish.</p>
+        </section>
+        <section>
+          <h3>Proxies</h3>
+          <label class="toggle">
+            <button class="switch" class:on={settings.proxies} onclick={() => (settings.proxies = !settings.proxies)} aria-label="Proxies"></button>
+            <span>Make edit proxies of the video after each ingest</span>
+          </label>
+          {#if settings.proxies}
+            <div class="seg full">
+              <button class:on={settings.proxyFormat === "h264"} onclick={() => (settings.proxyFormat = "h264")}>H.264 MP4 (small)</button>
+              <button class:on={settings.proxyFormat === "prores"} onclick={() => (settings.proxyFormat = "prores")}>ProRes Proxy MOV (smooth editing)</button>
+            </div>
+          {/if}
+          <p class="note">
+            Proxies are 1080p, keep the timecode and audio, and go into a <code>Proxies</code> folder inside the ingest folder on the first destination, mirroring the clips' folders. They're made one clip at a time after the copy is verified.
+            {#if !ui.tools.ffmpeg}<b class="bad">Needs ffmpeg, which wasn't found.</b>{/if}
+          </p>
         </section>
       {:else}
         <section>
@@ -332,6 +387,29 @@
   }
   .bad {
     color: var(--err);
+  }
+  .app-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 10px 0;
+    font-size: 12.5px;
+    color: var(--text-2);
+  }
+  .app-row code {
+    color: var(--accent);
+  }
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 11.5px;
+    color: var(--text-2);
+    margin-top: 6px;
+  }
+  .mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
   }
   .row {
     display: flex;

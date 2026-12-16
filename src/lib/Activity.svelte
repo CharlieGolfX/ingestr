@@ -21,10 +21,11 @@
 
   function clearDone() {
     ui.jobs = ui.jobs.filter((j) => j.status === "running");
+    ui.tasks = ui.tasks.filter((t) => t.status === "running");
   }
 </script>
 
-{#if ui.jobs.length || ui.pending.length}
+{#if ui.jobs.length || ui.pending.length || ui.tasks.length}
   <div class="activity" class:open>
     <button class="bar" onclick={() => (open = !open)}>
       <span class="chev" class:rot={open}><Icon name="chevron" size={13} /></span>
@@ -37,7 +38,7 @@
         <span class="muted">{ui.jobs.length} finished</span>
       {/if}
       <span class="spacer"></span>
-      {#if ui.jobs.some((j) => j.status !== "running")}
+      {#if ui.jobs.some((j) => j.status !== "running") || ui.tasks.some((t) => t.status !== "running")}
         <span
           class="clear"
           role="button"
@@ -66,6 +67,33 @@
             <div class="line2">
               Stopped before finishing ({r.files.filter((f) => f.record).length} files{r.source_root ? ` from ${r.source_root}` : ""}). Resume copies only what is missing.
             </div>
+          </div>
+        {/each}
+        {#each ui.tasks as t (t.id)}
+          <div class="job {t.status}">
+            <div class="line1">
+              <span class="st">
+                {#if t.status === "running"}<span class="spin"></span>
+                {:else if t.status === "done"}<span class="ok"><Icon name="check" size={14} stroke={2.4} /></span>
+                {:else if t.status === "failed"}<span class="bad"><Icon name="warn" size={14} /></span>
+                {:else}<Icon name="stop" size={12} />{/if}
+              </span>
+              <span class="label">{t.label}</span>
+              <span class="spacer"></span>
+              {#if t.status === "running"}
+                <span class="num">{t.done} / {t.total}</span>
+                <button class="btn ghost icon danger" title="Stop making proxies" onclick={() => api.cancelProxies(t.id)}><Icon name="x" size={14} /></button>
+              {:else}
+                {#if t.folder}<button class="btn ghost" onclick={() => api.reveal(t.folder)}><Icon name="reveal" size={13} /> Show</button>{/if}
+                <button class="btn ghost icon" title="Dismiss" onclick={() => (ui.tasks = ui.tasks.filter((x) => x.id !== t.id))}><Icon name="x" size={13} /></button>
+              {/if}
+            </div>
+            {#if t.status === "running"}
+              <div class="prog"><i class="copy" style="width:{t.total ? (t.done / t.total) * 100 : 0}%"></i></div>
+              {#if t.current}<div class="line2"><span class="cur">{t.current}</span></div>{/if}
+            {:else if t.errors.length}
+              <ul class="errors">{#each t.errors as e, i (i)}<li>{e}</li>{/each}</ul>
+            {/if}
           </div>
         {/each}
         {#each ui.jobs as j (j.id)}
