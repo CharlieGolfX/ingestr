@@ -1,0 +1,318 @@
+//! End-to-end tests for the engine: scanning card layouts, copying with verification,
+//! reports, skip-existing, the job journal and the ingest history.
+//!
+//! Run with `cargo test` in src-tauri.
+
+use ingestr_lib::history::{self, History};
+use ingestr_lib::ingest::{self, IngestFile, IngestRequest};
+use ingestr_lib::{journal, scan};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex, Once};
+use std::time::Duration;
+
+// ------------------------------------------------------------------ helpers
+
+static INIT: Once = Once::new();
+static N: AtomicUsize = AtomicUsize::new(0);
+
+/// A fresh, empty temp folder for one test (removed when dropped).
+struct Tmp(PathBuf);
+impl Tmp {
+    fn new(tag: &str) -> Tmp {
+        let p = std::env::temp_dir().join(format!("ingestr-test-{}-{}-{}", std::process::id(), tag, N.fetch_add(1, Ordering::SeqCst)));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        Tmp(p)
+    }
+    fn path(&self, rel: &str) -> PathBuf {
+        self.0.join(rel)
+    }
+    fn s(&self) -> String {
+        self.0.to_string_lossy().to_string()
+    }
+}
+impl Drop for Tmp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// History and journal are process-wide; point them at a temp folder once.
+fn init() {
+    INIT.call_once(|| {
+        let d = std::env::temp_dir().join("ingestr-test-state");
+        let _ = std::fs::remove_dir_all(&d);
+        history::init(d.join("data"));
+        journal::init(d.join("jobs"));
+    });
+}
+
+/// Write a file with content that differs per `seed`, so copies can be compared.
+fn write(p: &Path, len: usize, seed: u8) {
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    let data: Vec<u8> = (0..len).map(|i| (i as u8).wrapping_mul(31).wrapping_add(seed)).collect();
+    std::fs::write(p, data).unwrap();
+}
+
+fn req(id: &str, src_root: &Tmp, files: &[&str], dests: &[&Tmp]) -> IngestRequest {
+    IngestRequest {
+        job_id: id.into(),
+        label: id.into(),
+        source_root: src_root.s(),
+        files: files
+            .iter()
+            .map(|r| IngestFile { src: src_root.path(r).to_string_lossy().to_string(), rel: format!("job/{r}"), record: true })
+            .collect(),
+        destinations: dests.iter().map(|d| d.s()).collect(),
+        verify: "hash".into(),
+        hash: "xxh64".into(),
+        parallel: 2,
+        skip_existing: true,
+        mhl: true,
+        report_rel: "job".into(),
+    }
+}
+
+/// Run an ingest to completion and return its "ingest-done" event.
+fn run(r: IngestRequest) -> serde_json::Value {
+    init();
+    let (tx, rx) = mpsc::channel::<serde_json::Value>();
+    let tx = Mutex::new(tx);
+    let emit: ingest::Emit = Arc::new(move |name: &str, v: serde_json::Value| {
+        if name == "ingest-done" {
+            let _ = tx.lock().unwrap().send(v);
+        }
+    });
+    ingest::start(emit, r).expect("ingest should start");
+    rx.recv_timeout(Duration::from_secs(60)).expect("ingest should finish")
+}
+
+fn files_named(root: &Path, suffix: &str) -> Vec<PathBuf> {
+    walkdir::WalkDir::new(root)
+        .into_iter()
+        .flatten()
+        .filter(|e| e.file_type().is_file() && e.file_name().to_string_lossy().ends_with(suffix))
+        .map(|e| e.path().to_path_buf())
+        .collect()
+}
+
+// ------------------------------------------------------------------ scanning
+
+#[test]
+fn sony_card_attaches_xml_and_thumbnail_to_clip() {
+    init();
+    let card = Tmp::new("sony");
+    write(&card.path("PRIVATE/M4ROOT/CLIP/C0001.MP4"), 4000, 1);
+    write(&card.path("PRIVATE/M4ROOT/CLIP/C0001M01.XML"), 300, 2);
+    write(&card.path("PRIVATE/M4ROOT/THMNL/C0001T01.JPG"), 200, 3);
+
+    let r = scan::scan(&card.s(), "", true).unwrap();
+    assert_eq!(r.files.len(), 1, "XML and thumbnail travel with the clip, not as files of their own");
+    let clip = &r.files[0];
+    assert_eq!(clip.name, "C0001.MP4");
+    assert_eq!(clip.sidecars.len(), 2);
+    assert_eq!(clip.sidecar_bytes, 500);
+}
+
+#[test]
+fn raw_and_jpeg_are_paired_and_xmp_attached() {
+    init();
+    let card = Tmp::new("canon");
+    write(&card.path("DCIM/100CANON/IMG_0001.CR3"), 5000, 1);
+    write(&card.path("DCIM/100CANON/IMG_0001.JPG"), 1000, 2);
+    write(&card.path("DCIM/100CANON/IMG_0001.xmp"), 100, 3);
+    write(&card.path("DCIM/100CANON/IMG_0002.CR3"), 5000, 4);
+
+    let r = scan::scan(&card.s(), "", true).unwrap();
+    let names: Vec<&str> = r.files.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["IMG_0001.CR3", "IMG_0001.JPG", "IMG_0002.CR3"]);
+    assert_eq!(r.files[0].pair.as_deref(), Some("IMG_0001.JPG"));
+    assert_eq!(r.files[1].pair.as_deref(), Some("IMG_0001.CR3"));
+    assert!(r.files[2].pair.is_none());
+    assert_eq!(r.files.iter().map(|f| f.sidecars.len()).sum::<usize>(), 1, "the XMP is attached once");
+    assert!(r.folders.iter().any(|f| f.rel == "DCIM/100CANON" && f.media == 3));
+}
+
+#[test]
+fn folder_by_folder_scan_lists_only_one_level() {
+    init();
+    let drive = Tmp::new("drive");
+    write(&drive.path("top.jpg"), 100, 1);
+    write(&drive.path("Photos/a.jpg"), 100, 2);
+    write(&drive.path("Photos/2026/b.jpg"), 100, 3);
+    write(&drive.path(".hidden/c.jpg"), 100, 4);
+
+    let root = scan::scan(&drive.s(), "", false).unwrap();
+    assert!(!root.recursive);
+    assert_eq!(root.files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["top.jpg"]);
+    assert_eq!(root.folders.iter().map(|f| f.rel.as_str()).collect::<Vec<_>>(), ["Photos"], "hidden folders are left out");
+
+    let photos = scan::scan(&drive.s(), "Photos", false).unwrap();
+    assert_eq!(photos.files.len(), 1);
+    assert_eq!(photos.files[0].rel, "Photos/a.jpg", "paths stay relative to the source root");
+    assert_eq!(photos.folders[0].rel, "Photos/2026");
+
+    assert!(scan::scan(&drive.s(), "../etc", false).is_err(), "can't escape the source");
+}
+
+// ------------------------------------------------------------------ copying
+
+#[test]
+fn copies_to_two_destinations_verified_with_reports() {
+    let src = Tmp::new("src");
+    let (d1, d2) = (Tmp::new("d1"), Tmp::new("d2"));
+    write(&src.path("A001.MP4"), 3_000_000, 1);
+    write(&src.path("A002.MP4"), 20_000_000, 2); // larger than one 8 MiB chunk
+    write(&src.path("sub/B001.WAV"), 10, 3);
+
+    let done = run(req("two-dests", &src, &["A001.MP4", "A002.MP4", "sub/B001.WAV"], &[&d1, &d2]));
+    assert_eq!(done["ok"], 3, "{done}");
+    assert_eq!(done["failed"], 0);
+    for d in [&d1, &d2] {
+        for f in ["A001.MP4", "A002.MP4", "sub/B001.WAV"] {
+            assert_eq!(std::fs::read(d.path(&format!("job/{f}"))).unwrap(), std::fs::read(src.path(f)).unwrap(), "{f} differs");
+        }
+        assert!(files_named(&d.0, ".ingestrpart").is_empty(), "no partial files left");
+        assert_eq!(files_named(&d.path("job"), ".csv").len(), 1);
+        assert_eq!(files_named(&d.path("job"), ".mhl").len(), 1);
+    }
+    let mhl = std::fs::read_to_string(&files_named(&d1.path("job"), ".mhl")[0]).unwrap();
+    assert!(mhl.contains("<xxhash64be>") && mhl.contains("<file>A002.MP4</file>"), "{mhl}");
+}
+
+#[test]
+fn second_run_skips_files_already_there() {
+    let src = Tmp::new("src");
+    let d = Tmp::new("d");
+    write(&src.path("C001.MP4"), 100_000, 1);
+    assert_eq!(run(req("skip-1", &src, &["C001.MP4"], &[&d]))["ok"], 1);
+    let again = run(req("skip-2", &src, &["C001.MP4"], &[&d]));
+    assert_eq!(again["skipped"], 1, "{again}");
+    assert_eq!(again["ok"], 0);
+}
+
+#[test]
+fn changed_file_with_same_name_is_kept_alongside() {
+    let src = Tmp::new("src");
+    let d = Tmp::new("d");
+    write(&d.path("job/C001.MP4"), 50, 9); // a different file already at the destination
+    write(&src.path("C001.MP4"), 100_000, 1);
+    assert_eq!(run(req("unique", &src, &["C001.MP4"], &[&d]))["ok"], 1);
+    assert_eq!(std::fs::read(d.path("job/C001.MP4")).unwrap().len(), 50, "existing file untouched");
+    assert_eq!(std::fs::read(d.path("job/C001_1.MP4")).unwrap(), std::fs::read(src.path("C001.MP4")).unwrap());
+}
+
+#[test]
+fn report_switch_off_writes_no_reports() {
+    let src = Tmp::new("src");
+    let d = Tmp::new("d");
+    write(&src.path("D001.MP4"), 1000, 1);
+    let mut r = req("no-reports", &src, &["D001.MP4"], &[&d]);
+    r.mhl = false;
+    assert_eq!(run(r)["ok"], 1);
+    assert!(files_named(&d.0, ".csv").is_empty() && files_named(&d.0, ".mhl").is_empty());
+}
+
+#[test]
+fn xxh3_writes_csv_but_no_mhl() {
+    let src = Tmp::new("src");
+    let d = Tmp::new("d");
+    write(&src.path("E001.MP4"), 1000, 1);
+    let mut r = req("xxh3", &src, &["E001.MP4"], &[&d]);
+    r.hash = "xxh3".into();
+    assert_eq!(run(r)["ok"], 1);
+    assert_eq!(files_named(&d.0, ".csv").len(), 1);
+    assert!(files_named(&d.0, ".mhl").is_empty(), "MHL v1.1 can't hold XXH3");
+}
+
+#[test]
+fn refuses_missing_destination() {
+    init();
+    let src = Tmp::new("src");
+    write(&src.path("F001.MP4"), 10, 1);
+    let mut r = req("missing-dest", &src, &["F001.MP4"], &[]);
+    r.destinations = vec![src.path("does-not-exist").to_string_lossy().to_string()];
+    let emit: ingest::Emit = Arc::new(|_: &str, _: serde_json::Value| {});
+    assert!(ingest::start(emit, r).unwrap_err().contains("not available"));
+}
+
+// ------------------------------------------------------------------ journal
+
+#[test]
+fn finished_ingest_leaves_no_journal() {
+    let src = Tmp::new("src");
+    let d = Tmp::new("d");
+    write(&src.path("G001.MP4"), 100, 1);
+    run(req("journal-done", &src, &["G001.MP4"], &[&d]));
+    assert!(journal::load("journal-done").is_none());
+}
+
+#[test]
+fn discarding_an_interrupted_job_removes_its_partial_files() {
+    init();
+    let src = Tmp::new("src");
+    let d = Tmp::new("d");
+    let r = req("interrupted", &src, &["H001.MP4", "sub/H002.MP4"], &[&d]);
+    journal::save(&r);
+    write(&d.path("job/.H001.MP4.ingestrpart"), 10, 1);
+    write(&d.path("job/sub/.H002.MP4.ingestrpart"), 10, 2);
+    write(&d.path("job/keep.MP4"), 10, 3);
+
+    assert!(journal::pending().iter().any(|p| p.job_id == "interrupted"));
+    assert_eq!(journal::discard("interrupted"), 2);
+    assert!(!journal::pending().iter().any(|p| p.job_id == "interrupted"));
+    assert!(d.path("job/keep.MP4").exists());
+}
+
+#[test]
+fn partial_cleanup_only_touches_partial_files() {
+    let d = Tmp::new("d");
+    write(&d.path("a/.X.MP4.ingestrpart"), 10, 1);
+    write(&d.path("a/X.MP4"), 10, 2);
+    let found = journal::find_partials(&[d.s()]);
+    assert_eq!(found.len(), 1);
+    let mut paths: Vec<String> = found.into_iter().map(|p| p.path).collect();
+    paths.push(d.path("a/X.MP4").to_string_lossy().to_string()); // must be refused
+    assert_eq!(journal::remove_partials(&paths), 1);
+    assert!(d.path("a/X.MP4").exists());
+}
+
+// ------------------------------------------------------------------ history
+
+fn mtime(p: &Path) -> i64 {
+    std::fs::metadata(p).unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64
+}
+
+#[test]
+fn history_needs_matching_content_not_just_name_size_and_time() {
+    let t = Tmp::new("hist");
+    let h = History::open(t.path("ingested.tsv"));
+    let a = t.path("card1/DSC0001.ARW");
+    let b = t.path("card2/DSC0001.ARW");
+    write(&a, 200_000, 1);
+    write(&b, 200_000, 2); // same name and size (fixed-size RAW), different picture
+    let mt = mtime(&a);
+    h.record(&[("DSC0001.ARW".into(), 200_000, mt, "h".into(), "d".into(), history::fingerprint(&a))]);
+
+    assert!(h.contains(&a, "DSC0001.ARW", 200_000, mt));
+    assert!(h.contains(&a, "DSC0001.ARW", 200_000, mt + 3600), "daylight-saving shift is tolerated");
+    assert!(h.contains(&a, "DSC0001.ARW", 200_000, mt + 1), "FAT 2 s precision is tolerated");
+    assert!(!h.contains(&b, "DSC0001.ARW", 200_000, mt), "different content is new");
+    assert!(!h.contains(&a, "DSC0001.ARW", 200_000, mt + 600), "a different time is new");
+
+    // Reloaded from disk it behaves the same.
+    let h2 = History::open(t.path("ingested.tsv"));
+    assert!(h2.contains(&a, "DSC0001.ARW", 200_000, mt));
+    assert!(!h2.contains(&b, "DSC0001.ARW", 200_000, mt));
+}
+
+#[test]
+fn old_history_rows_without_fingerprint_match_exactly() {
+    let t = Tmp::new("hist-old");
+    std::fs::write(t.path("ingested.tsv"), "C0001.MP4\t1000\t1700000000\thash\t/dest\t2026-01-01T00:00:00\n").unwrap();
+    let h = History::open(t.path("ingested.tsv"));
+    let p = t.path("C0001.MP4");
+    assert!(h.contains(&p, "C0001.MP4", 1000, 1_700_000_000));
+    assert!(!h.contains(&p, "C0001.MP4", 1000, 1_700_003_600));
+}

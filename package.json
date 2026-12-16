@@ -7,7 +7,9 @@
     "dev": "vite",
     "build": "vite build",
     "check": "svelte-check --tsconfig ./tsconfig.json",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "test": "vitest run",
+    "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
@@ -16,7 +18,8 @@
     "svelte": "^5.61.0",
     "svelte-check": "^4.8.0",
     "typescript": "^6.0.3",
-    "vite": "^8.4.3"
+    "vite": "^8.4.3",
+    "vitest": "^5.1.2"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",

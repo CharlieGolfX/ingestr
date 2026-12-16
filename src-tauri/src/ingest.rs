@@ -957,6 +957,11 @@ fn run(app: Emit, req: IngestRequest, sh: Arc<Shared>, sizes: Vec<u64>, total: u
     let errors: Vec<String> = states.iter().flat_map(|s| s.errors.lock().clone()).filter(|e| e != "cancelled").take(50).collect();
     let failed = sh.failed.load(Relaxed);
     let skipped = sh.skipped.load(Relaxed);
+    // Done with this job: drop its journal before announcing it, so nothing sees a finished
+    // job as interrupted. Kept only when the app is quitting mid-ingest, so it can resume.
+    if !(cancelled && QUITTING.load(SeqCst)) {
+        journal::remove(&req.job_id);
+    }
     send(&app, "ingest-done",
         DoneEvent {
             job_id: req.job_id.clone(),
@@ -970,10 +975,6 @@ fn run(app: Emit, req: IngestRequest, sh: Arc<Shared>, sizes: Vec<u64>, total: u
             errors,
         },
     );
-    // Keep the journal only when the app is quitting mid-ingest, so it can be resumed.
-    if !(cancelled && QUITTING.load(SeqCst)) {
-        journal::remove(&req.job_id);
-    }
     jobs().lock().remove(&req.job_id);
     update_keep_awake();
 }

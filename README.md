@@ -114,6 +114,16 @@ cargo run --release --example ingestr-tool -- thumbs /Volumes/CARD /tmp/thumbs
 cargo run --release --example ingestr-tool -- ingest /Volumes/CARD /Volumes/NAS/dest /Volumes/Backup --verify hash
 ```
 
+## Tests
+
+```bash
+npm test             # naming templates and date/size formatting (Vitest)
+npm run test:rust    # engine: card scans, copy + verify, reports, journal, history
+```
+
+The engine tests build fake card layouts (Sony XAVC, Canon RAW+JPEG) in a temp folder and
+run real ingests into temp destinations.
+
 ## Code map
 
 - `src-tauri/src/ingest.rs`: copy/verify engine, retries, MHL/CSV reports
@@ -122,4 +132,7 @@ cargo run --release --example ingestr-tool -- ingest /Volumes/CARD /Volumes/NAS/
 - `src-tauri/src/avmeta.rs`: MP4/MOV box parser, WAV/BWF/iXML parser, ffprobe fallback
 - `src-tauri/src/volumes.rs`: mount discovery, camera recognition, eject, server connect
 - `src-tauri/src/scan.rs`: card scan, sidecar attachment, RAW+JPEG pairing, folder tree
+- `src-tauri/src/journal.rs`: job journal for resuming interrupted ingests, partial-file cleanup
+- `src-tauri/src/history.rs`: which files were ingested before (with content fingerprints)
+- `src-tauri/src/menu.rs`: native menus and the quit-while-ingesting prompt
 - `src/lib/*.svelte`: UI; `store.svelte.ts` holds state, events and automation; `template.ts` handles destination naming
