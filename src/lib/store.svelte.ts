@@ -1,0 +1,558 @@
+import { listen } from "@tauri-apps/api/event";
+import { SvelteSet } from "svelte/reactivity";
+import { api, type DoneEvent, type FileEntry, type FileEvent, type Kind, type PathInfo, type Progress, type ScanResult, type Volume } from "./api";
+import { bytes, speed } from "./format";
+import { plan } from "./template";
+
+// ------------------------------------------------------------------ settings (persisted)
+
+export interface Destination {
+  id: string;
+  path: string;
+  label: string;
+  enabled: boolean;
+}
+
+export interface Settings {
+  destinations: Destination[];
+  project: string;
+  camera: string;
+  folderTemplate: string;
+  keepStructure: boolean;
+  renameTemplate: string;
+  verify: "none" | "size" | "hash";
+  hash: "xxh64" | "xxh3" | "md5" | "sha1";
+  parallel: number;
+  skipExisting: boolean;
+  mhl: boolean;
+  includeSidecars: boolean;
+  autoIngest: boolean;
+  autoEject: boolean;
+  autoOpenCards: boolean;
+  selectNewOnOpen: boolean;
+  notifyOnFinish: boolean;
+  sources: string[];
+  tile: number;
+  view: "grid" | "list";
+}
+
+const DEFAULTS: Settings = {
+  destinations: [],
+  project: "",
+  camera: "",
+  folderTemplate: "{date}_{project}/{card}",
+  keepStructure: true,
+  renameTemplate: "",
+  verify: "hash",
+  hash: "xxh64",
+  parallel: 2,
+  skipExisting: true,
+  mhl: true,
+  includeSidecars: true,
+  autoIngest: false,
+  autoEject: false,
+  autoOpenCards: true,
+  selectNewOnOpen: true,
+  notifyOnFinish: true,
+  sources: [],
+  tile: 176,
+  view: "grid",
+};
+
+function load(): Settings {
+  try {
+    return { ...DEFAULTS, ...JSON.parse(localStorage.getItem("ingestr.settings") || "{}") };
+  } catch {
+    return { ...DEFAULTS };
+  }
+}
+
+export const settings: Settings = $state(load());
+
+$effect.root(() => {
+  $effect(() => {
+    localStorage.setItem("ingestr.settings", JSON.stringify(settings));
+  });
+});
+
+// ------------------------------------------------------------------ app state
+
+export type Filter = "media" | "photo" | "video" | "audio" | "other";
+export type SortKey = "name" | "date" | "size" | "type";
+
+export interface Job {
+  id: string;
+  label: string;
+  sourceRoot: string;
+  mount: string | null;
+  fileCount: number;
+  bytes: number;
+  destinations: string[];
+  status: "running" | "done" | "failed" | "cancelled";
+  progress: Progress | null;
+  done: DoneEvent | null;
+  failures: FileEvent[];
+  started: number;
+  auto: boolean;
+}
+
+export interface Toast {
+  id: number;
+  text: string;
+  kind: "info" | "ok" | "error";
+}
+
+export const ui = $state({
+  volumes: [] as Volume[],
+  source: null as string | null,
+  scanning: false,
+  scanError: "",
+  folder: "",
+  filter: "media" as Filter,
+  onlyNew: false,
+  search: "",
+  sort: "name" as SortKey,
+  sortDesc: false,
+  focus: null as string | null,
+  anchor: -1,
+  viewer: null as string | null,
+  jobs: [] as Job[],
+  toasts: [] as Toast[],
+  destInfo: {} as Record<string, PathInfo>,
+  tools: { ffmpeg: null as string | null, ffprobe: null as string | null, platform: "" },
+  showSettings: false,
+});
+
+/**
+ * Scan results. Camera cards are scanned as a whole and keyed by their path. Every other
+ * source (system drives, external disks, shares, folders) is listed one folder at a time
+ * and keyed by `folderKey(source, rel)`, so opening a big drive never walks the whole disk.
+ */
+export const scans: Record<string, ScanResult> = $state({});
+export const selection = new SvelteSet<string>();
+
+const SEP = "\u0000";
+export const folderKey = (source: string, rel: string) => source + SEP + rel;
+
+/** Whether a source is scanned as a whole tree (camera cards) or folder by folder. */
+export function isRecursive(path: string | null): boolean {
+  return !!path && ui.volumes.some((v) => v.mount === path && v.kind === "camera");
+}
+
+function scanKey(source: string): string {
+  return isRecursive(source) ? source : folderKey(source, ui.folder);
+}
+
+/** Every loaded scan belonging to a source (one for cards, one per visited folder otherwise). */
+export function sourceScans(source: string): ScanResult[] {
+  return Object.entries(scans)
+    .filter(([k]) => k === source || k.startsWith(source + SEP))
+    .map(([, v]) => v);
+}
+
+// ------------------------------------------------------------------ derived helpers
+
+export function currentScan(): ScanResult | null {
+  return ui.source ? (scans[scanKey(ui.source)] ?? null) : null;
+}
+
+export function currentVolume(): Volume | null {
+  return ui.volumes.find((v) => v.mount === ui.source) ?? null;
+}
+
+export function sourceName(path: string | null): string {
+  if (!path) return "";
+  const v = ui.volumes.find((v) => v.mount === path);
+  if (v) return v.name;
+  return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+}
+
+const KIND_ORDER: Record<Kind, number> = { raw: 0, photo: 1, video: 2, audio: 3, sidecar: 4, other: 5 };
+
+export function matchesFilter(f: FileEntry, filter: Filter): boolean {
+  switch (filter) {
+    case "media":
+      return f.kind === "raw" || f.kind === "photo" || f.kind === "video" || f.kind === "audio";
+    case "photo":
+      return f.kind === "raw" || f.kind === "photo";
+    case "video":
+      return f.kind === "video";
+    case "audio":
+      return f.kind === "audio";
+    case "other":
+      return f.kind === "other" || f.kind === "sidecar";
+  }
+}
+
+export function visibleFiles(): FileEntry[] {
+  const s = currentScan();
+  if (!s) return [];
+  const folder = ui.folder;
+  const q = ui.search.trim().toLowerCase();
+  let out = s.files.filter(
+    (f) =>
+      matchesFilter(f, ui.filter) &&
+      (!folder || f.rel.startsWith(folder + "/")) &&
+      (!ui.onlyNew || !f.ingested) &&
+      (!q || f.name.toLowerCase().includes(q)),
+  );
+  const dir = ui.sortDesc ? -1 : 1;
+  const cmp: Record<SortKey, (a: FileEntry, b: FileEntry) => number> = {
+    name: (a, b) => a.rel.localeCompare(b.rel, undefined, { numeric: true }),
+    date: (a, b) => a.mtime - b.mtime || a.name.localeCompare(b.name),
+    size: (a, b) => a.size - b.size,
+    type: (a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind] || a.ext.localeCompare(b.ext) || a.name.localeCompare(b.name),
+  };
+  out.sort((a, b) => dir * cmp[ui.sort](a, b));
+  return out;
+}
+
+export function selectedFiles(): FileEntry[] {
+  if (!ui.source) return [];
+  // Selection can span several folders when browsing folder by folder.
+  return sourceScans(ui.source).flatMap((s) => s.files.filter((f) => selection.has(f.path)));
+}
+
+export function counts(files: FileEntry[]) {
+  let photo = 0, video = 0, audio = 0, other = 0, size = 0, fresh = 0;
+  for (const f of files) {
+    size += f.size + (settings.includeSidecars ? f.sidecar_bytes : 0);
+    if (!f.ingested) fresh++;
+    if (f.kind === "raw" || f.kind === "photo") photo++;
+    else if (f.kind === "video") video++;
+    else if (f.kind === "audio") audio++;
+    else other++;
+  }
+  return { photo, video, audio, other, size, fresh, total: files.length };
+}
+
+export function enabledDestinations(): Destination[] {
+  return settings.destinations.filter((d) => d.enabled);
+}
+
+// ------------------------------------------------------------------ actions
+
+export function toast(text: string, kind: Toast["kind"] = "info", ms = 4200) {
+  const id = Date.now() + Math.random();
+  ui.toasts.push({ id, text, kind });
+  setTimeout(() => {
+    const i = ui.toasts.findIndex((t) => t.id === id);
+    if (i >= 0) ui.toasts.splice(i, 1);
+  }, ms);
+}
+
+export async function openSource(path: string, opts: { rescan?: boolean } = {}) {
+  if (ui.source !== path) {
+    selection.clear();
+    ui.folder = "";
+    ui.focus = null;
+    ui.anchor = -1;
+    ui.viewer = null;
+  }
+  ui.source = path;
+  await loadCurrent(opts.rescan);
+}
+
+/** Show a folder of the current source; non-card sources load just that folder's contents. */
+export async function openFolder(rel: string) {
+  if (ui.folder === rel) return;
+  ui.folder = rel;
+  ui.focus = null;
+  ui.anchor = -1;
+  if (ui.source && !isRecursive(ui.source)) await loadCurrent(false);
+}
+
+/** Rescan what is on screen: the whole card, or the current folder. */
+export function rescan() {
+  if (ui.source) return loadCurrent(true);
+}
+
+async function loadCurrent(rescan = false) {
+  const path = ui.source;
+  if (!path) return;
+  const recursive = isRecursive(path);
+  const rel = recursive ? "" : ui.folder;
+  const key = scanKey(path);
+  const stillHere = () => ui.source === path && scanKey(path) === key;
+  ui.scanError = "";
+  if (scans[key] && !rescan) {
+    prefetchThumbs(scans[key]);
+    return;
+  }
+  ui.scanning = true;
+  try {
+    const r = await api.scan(path, rel, recursive);
+    scans[key] = r;
+    // Only whole cards get "new" pre-selected; browsing a drive should not select anything.
+    if (recursive && stillHere() && settings.selectNewOnOpen && selection.size === 0) {
+      for (const f of r.files) if (!f.ingested && matchesFilter(f, "media")) selection.add(f.path);
+    }
+    if (stillHere()) prefetchThumbs(r);
+  } catch (e) {
+    if (stillHere()) ui.scanError = String(e);
+  } finally {
+    if (stillHere()) ui.scanning = false;
+  }
+}
+
+/** Warm thumbnails for what is on screen only (media first); drops earlier folders' queue. */
+function prefetchThumbs(r: ScanResult) {
+  api.clearPrefetch().catch(() => {});
+  api.prefetch(r.files.filter((f) => f.kind !== "other" && f.kind !== "sidecar").map((f) => f.path).reverse()).catch(() => {});
+}
+
+/** Ask for a folder and open it as a source (also kept under Locations). */
+export async function pickFolder() {
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const p = await open({ directory: true, multiple: false, title: "Open a folder as source" });
+  if (typeof p === "string") {
+    if (!settings.sources.includes(p)) settings.sources.push(p);
+    openSource(p);
+  }
+}
+
+export function closeSource(path: string) {
+  for (const k of Object.keys(scans)) if (k === path || k.startsWith(path + SEP)) delete scans[k];
+  if (ui.source === path) {
+    ui.source = null;
+    selection.clear();
+  }
+}
+
+export async function refreshDestInfo() {
+  for (const d of settings.destinations) {
+    try {
+      ui.destInfo[d.path] = await api.pathInfo(d.path);
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+export function addDestination(path: string) {
+  if (settings.destinations.some((d) => d.path === path)) return;
+  const label = path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+  settings.destinations.push({ id: crypto.randomUUID(), path, label, enabled: true });
+  refreshDestInfo();
+}
+
+export function removeDestination(id: string) {
+  const i = settings.destinations.findIndex((d) => d.id === id);
+  if (i >= 0) settings.destinations.splice(i, 1);
+}
+
+function cardLabel(): string {
+  const v = currentVolume();
+  return v?.name ?? sourceName(ui.source);
+}
+
+export function buildPlan(files: FileEntry[]) {
+  const root = ui.source ?? "";
+  return plan(
+    files,
+    { project: settings.project, card: cardLabel(), camera: settings.camera, now: new Date() },
+    {
+      folderTemplate: settings.folderTemplate,
+      keepStructure: settings.keepStructure,
+      renameTemplate: settings.renameTemplate,
+      includeSidecars: settings.includeSidecars,
+    },
+    root,
+  );
+}
+
+export async function startIngest(opts: { auto?: boolean } = {}): Promise<boolean> {
+  const files = selectedFiles();
+  const dests = enabledDestinations().map((d) => d.path);
+  if (!ui.source || !files.length) {
+    toast("Select files to ingest", "error");
+    return false;
+  }
+  if (!dests.length) {
+    toast("Add a destination in the right panel", "error");
+    return false;
+  }
+  const p = buildPlan(files);
+  const id = crypto.randomUUID().slice(0, 8);
+  const label = [settings.project, cardLabel()].filter(Boolean).join(" · ") || "Ingest";
+  const total = files.reduce((a, f) => a + f.size + (settings.includeSidecars ? f.sidecar_bytes : 0), 0);
+  const vol = currentVolume();
+  try {
+    await api.startIngest({
+      job_id: id,
+      label: [settings.project, cardLabel()].filter(Boolean).join("_") || "ingest",
+      files: p.files,
+      destinations: dests,
+      verify: settings.verify,
+      hash: settings.hash,
+      parallel: settings.parallel,
+      skip_existing: settings.skipExisting,
+      mhl: settings.mhl,
+      report_rel: p.reportRel,
+    });
+  } catch (e) {
+    toast(String(e), "error", 8000);
+    return false;
+  }
+  ui.jobs.unshift({
+    id,
+    label,
+    sourceRoot: ui.source,
+    mount: vol && vol.ejectable ? vol.mount : null,
+    fileCount: files.length,
+    bytes: total,
+    destinations: dests,
+    status: "running",
+    progress: null,
+    done: null,
+    failures: [],
+    started: Date.now(),
+    auto: !!opts.auto,
+  });
+  return true;
+}
+
+export async function ejectVolume(v: Volume) {
+  try {
+    await api.eject(v.mount);
+    closeSource(v.mount);
+    toast(`${v.name} ejected — safe to remove`, "ok");
+  } catch (e) {
+    toast(`Could not eject ${v.name}: ${e}`, "error", 7000);
+  }
+}
+
+async function notify(title: string, body: string) {
+  if (!settings.notifyOnFinish) return;
+  try {
+    const n = await import("@tauri-apps/plugin-notification");
+    let ok = await n.isPermissionGranted();
+    if (!ok) ok = (await n.requestPermission()) === "granted";
+    if (ok) n.sendNotification({ title, body });
+  } catch {
+    /* notifications unavailable */
+  }
+}
+
+// ------------------------------------------------------------------ event wiring
+
+let started = false;
+export async function boot() {
+  if (started) return;
+  started = true;
+  ui.tools = await api.toolStatus().catch(() => ui.tools);
+  refreshDestInfo();
+  setInterval(refreshDestInfo, 15000);
+
+  const known = new Set<string>();
+  const kinds = new Map<string, string>();
+  let first = true;
+  const onVolumes = (vols: Volume[]) => {
+    // A volume counts as new when it appears, or when it is first recognised as a camera card
+    // (cards can mount before their contents are readable).
+    const fresh = vols.filter((v) => !known.has(v.id) || (v.kind === "camera" && kinds.get(v.id) !== "camera"));
+    for (const v of vols) kinds.set(v.id, v.kind);
+    const gone = [...known].filter((id) => !vols.some((v) => v.id === id));
+    ui.volumes = vols;
+    for (const v of vols) known.add(v.id);
+    for (const id of gone) {
+      known.delete(id);
+      if (scans[id]) closeSource(id);
+    }
+    if (gone.length) refreshDestInfo();
+    if (first) {
+      first = false;
+      const cam = vols.find((v) => v.kind === "camera");
+      if (cam && !ui.source && settings.autoOpenCards) openSource(cam.mount);
+      return;
+    }
+    for (const v of fresh) {
+      if (v.kind === "network") {
+        refreshDestInfo();
+        continue;
+      }
+      if (v.kind !== "camera" && v.kind !== "removable") continue;
+      toast(`${v.name} connected${v.hint ? ` · ${v.hint}` : ""}`, "info");
+      if (v.kind === "camera" && settings.autoIngest && enabledDestinations().length) {
+        autoIngest(v);
+      } else if (settings.autoOpenCards && v.kind === "camera") {
+        openSource(v.mount);
+      }
+    }
+  };
+  // Native menu (Ingestr menu on macOS, File/View menus on Windows/Linux).
+  await listen<string>("menu", (e) => {
+    switch (e.payload) {
+      case "settings":
+        ui.showSettings = true;
+        break;
+      case "open-folder":
+        pickFolder();
+        break;
+      case "view-grid":
+        settings.view = "grid";
+        break;
+      case "view-list":
+        settings.view = "list";
+        break;
+    }
+  });
+
+  onVolumes(await api.listVolumes().catch(() => []));
+  await listen<Volume[]>("volumes", (e) => onVolumes(e.payload));
+
+  await listen<Progress>("ingest-progress", (e) => {
+    const j = ui.jobs.find((j) => j.id === e.payload.job_id);
+    if (j) j.progress = e.payload;
+  });
+
+  await listen<FileEvent>("ingest-file", (e) => {
+    const j = ui.jobs.find((j) => j.id === e.payload.job_id);
+    if (!j) return;
+    if (e.payload.status === "failed") {
+      j.failures.push(e.payload);
+      return;
+    }
+    for (const s of sourceScans(j.sourceRoot)) {
+      const f = s.files.find((f) => f.path === e.payload.src);
+      if (f) f.ingested = true;
+    }
+  });
+
+  await listen<DoneEvent>("ingest-done", async (e) => {
+    const d = e.payload;
+    const j = ui.jobs.find((j) => j.id === d.job_id);
+    if (!j) return;
+    j.done = d;
+    j.status = d.cancelled ? "cancelled" : d.failed ? "failed" : "done";
+    refreshDestInfo();
+    const rate = d.seconds > 0 ? speed(d.bytes / d.seconds) : "";
+    if (j.status === "done") {
+      const msg = `${d.ok} files${d.skipped ? `, ${d.skipped} already there` : ""} · ${bytes(d.bytes)} · ${rate}`;
+      toast(`✓ ${j.label}: ${msg}`, "ok", 7000);
+      notify("Ingest complete", `${j.label}: ${msg}`);
+      if (settings.autoEject && j.mount && !ui.jobs.some((o) => o.status === "running" && o.mount === j.mount)) {
+        const v = ui.volumes.find((v) => v.mount === j.mount);
+        if (v) ejectVolume(v);
+      }
+    } else if (j.status === "failed") {
+      toast(`${j.label}: ${d.failed} file(s) failed — see Activity`, "error", 10000);
+      notify("Ingest finished with errors", `${d.failed} file(s) failed. The storage media was not ejected.`);
+    }
+  });
+}
+
+async function autoIngest(v: Volume) {
+  await openSource(v.mount, { rescan: true });
+  const s = scans[v.mount];
+  if (!s) return;
+  selection.clear();
+  for (const f of s.files) if (!f.ingested && matchesFilter(f, "media")) selection.add(f.path);
+  if (!selection.size) {
+    toast(`${v.name}: nothing new to ingest`, "info");
+    if (settings.autoEject) ejectVolume(v);
+    return;
+  }
+  const ok = await startIngest({ auto: true });
+  if (ok) toast(`Auto-ingesting ${selection.size} new files from ${v.name}`, "info");
+}

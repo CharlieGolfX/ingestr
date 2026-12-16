@@ -1,0 +1,570 @@
+<script lang="ts">
+  import { open } from "@tauri-apps/plugin-dialog";
+  import Icon from "./Icon.svelte";
+  import { api } from "./api";
+  import { bytes, middleTruncate } from "./format";
+  import { FOLDER_TOKENS, NAME_TOKENS } from "./template";
+  import {
+    addDestination,
+    buildPlan,
+    counts,
+    currentScan,
+    enabledDestinations,
+    matchesFilter,
+    refreshDestInfo,
+    removeDestination,
+    selectedFiles,
+    selection,
+    settings,
+    startIngest,
+    toast,
+    ui,
+  } from "./store.svelte";
+
+  const sel = $derived(selectedFiles());
+  const c = $derived(counts(sel));
+  const scan = $derived(currentScan());
+  const dests = $derived(enabledDestinations());
+  const example = $derived.by(() => {
+    if (!sel.length) return "";
+    const p = buildPlan([sel[0]]);
+    return p.files[0]?.rel ?? "";
+  });
+
+  const problems = $derived.by(() => {
+    const out: string[] = [];
+    for (const d of dests) {
+      const info = ui.destInfo[d.path];
+      if (!info) continue;
+      if (!info.exists) out.push(`${d.label} is not connected`);
+      else if (!info.writable) out.push(`${d.label} is read-only`);
+      else if (info.free < c.size) out.push(`${d.label} needs ${bytes(c.size - info.free)} more space`);
+    }
+    return out;
+  });
+
+  const canIngest = $derived(sel.length > 0 && dests.length > 0 && problems.length === 0);
+  const running = $derived(ui.jobs.filter((j) => j.status === "running").length);
+
+  let serverUrl = $state("");
+  let showServer = $state(false);
+  let folderInput = $state<HTMLInputElement | undefined>();
+  let nameInput = $state<HTMLInputElement | undefined>();
+
+  async function pickDest() {
+    const p = await open({ directory: true, multiple: false, title: "Choose a destination folder" });
+    if (typeof p === "string") addDestination(p);
+  }
+
+  async function connect() {
+    try {
+      await api.connectServer(serverUrl.trim());
+      toast("Connecting… the share appears under Network once mounted", "info");
+      showServer = false;
+    } catch (e) {
+      toast(String(e), "error");
+    }
+  }
+
+  function insertToken(input: HTMLInputElement | undefined, key: "folderTemplate" | "renameTemplate", tok: string) {
+    const v = settings[key];
+    const pos = input?.selectionStart ?? v.length;
+    let ins = tok;
+    if (key === "folderTemplate" && pos > 0 && !/[\/_\- ]$/.test(v.slice(0, pos))) ins = "_" + tok;
+    if (key === "renameTemplate" && pos > 0 && !/[_\- ]$/.test(v.slice(0, pos))) ins = "_" + tok;
+    settings[key] = v.slice(0, pos) + ins + v.slice(pos);
+    queueMicrotask(() => {
+      input?.focus();
+      input?.setSelectionRange(pos + ins.length, pos + ins.length);
+    });
+  }
+
+  function selectNew() {
+    if (!scan) return;
+    selection.clear();
+    for (const f of scan.files) if (!f.ingested && matchesFilter(f, "media")) selection.add(f.path);
+  }
+  function selectAllMedia() {
+    if (!scan) return;
+    for (const f of scan.files) if (matchesFilter(f, "media")) selection.add(f.path);
+  }
+  function selectEverything() {
+    if (!scan) return;
+    for (const f of scan.files) selection.add(f.path);
+  }
+</script>
+
+<aside class="inspector">
+  <div class="titlebar drag" data-tauri-drag-region>
+    <button class="btn ghost icon nodrag" title="Settings" onclick={() => (ui.showSettings = !ui.showSettings)}><Icon name="gear" size={15} /></button>
+  </div>
+
+  <div class="scroll">
+    <!-- selection -->
+    <section>
+      <h3>Selection</h3>
+      {#if scan}
+        <div class="sum">
+          <div class="big">{c.total} <small>files</small></div>
+          <div class="big">{bytes(c.size)}</div>
+        </div>
+        <div class="chips">
+          {#if c.photo}<span class="chip raw"><Icon name="photo" size={12} />{c.photo}</span>{/if}
+          {#if c.video}<span class="chip vid"><Icon name="video" size={12} />{c.video}</span>{/if}
+          {#if c.audio}<span class="chip aud"><Icon name="audio" size={12} />{c.audio}</span>{/if}
+          {#if c.other}<span class="chip"><Icon name="file" size={12} />{c.other}</span>{/if}
+          {#if c.total && c.total - c.fresh > 0}<span class="chip ok" title="Already ingested before">✓ {c.total - c.fresh} ingested before</span>{/if}
+        </div>
+        <div class="row-btns">
+          <button class="btn" onclick={selectNew} title="N">New</button>
+          <button class="btn" onclick={selectAllMedia} title="⌘A">All media</button>
+          <button class="btn" onclick={selectEverything} title="Every file, including non-media files">Everything</button>
+          <button class="btn ghost" onclick={() => selection.clear()}>None</button>
+        </div>
+      {:else}
+        <p class="muted">Pick a drive, card or folder on the left.</p>
+      {/if}
+    </section>
+
+    <!-- destinations -->
+    <section>
+      <h3>
+        Destinations
+        <span class="h-actions">
+          <button class="btn ghost icon" title="Refresh" onclick={refreshDestInfo}><Icon name="refresh" size={13} /></button>
+        </span>
+      </h3>
+      {#each settings.destinations as d (d.id)}
+        {@const info = ui.destInfo[d.path]}
+        <div class="dest" class:off={!d.enabled} class:bad={info && (!info.exists || !info.writable)}>
+          <button class="switch" class:on={d.enabled} onclick={() => (d.enabled = !d.enabled)} aria-label="Enable destination"></button>
+          <div class="dmeta">
+            <div class="dname">
+              {#if info?.network}<span class="net" title="Network storage ({info.fs})"><Icon name="network" size={12} /></span>{/if}
+              <input class="label-in" bind:value={d.label} spellcheck="false" />
+            </div>
+            <div class="dpath" title={d.path}>{middleTruncate(d.path, 40)}</div>
+            {#if info}
+              {#if !info.exists}
+                <div class="dwarn">Not connected</div>
+              {:else}
+                <div class="dbar">
+                  <i style="width:{info.total ? ((info.total - info.free) / info.total) * 100 : 0}%"></i>
+                  {#if d.enabled && c.size}<b style="width:{info.total ? Math.min(100, (c.size / info.total) * 100) : 0}%"></b>{/if}
+                </div>
+                <div class="dfree">{bytes(info.free)} free{info.network ? " · network" : ""}</div>
+              {/if}
+            {/if}
+          </div>
+          <button class="btn ghost icon danger" title="Remove" onclick={() => removeDestination(d.id)}><Icon name="x" size={13} /></button>
+        </div>
+      {/each}
+      <div class="row-btns">
+        <button class="btn" onclick={pickDest}><Icon name="plus" size={13} /> Add folder</button>
+        <button class="btn" onclick={() => (showServer = !showServer)}><Icon name="network" size={13} /> Connect server</button>
+      </div>
+      {#if showServer}
+        <form
+          class="server"
+          onsubmit={(e) => {
+            e.preventDefault();
+            connect();
+          }}
+        >
+          <input type="text" placeholder="smb://nas.local/footage" bind:value={serverUrl} spellcheck="false" />
+          <button class="btn primary" type="submit">Connect</button>
+        </form>
+        <p class="note">Mounts SMB/NFS/AFP shares with your system's keychain. Mounted shares appear under Network and can be added as destinations. Copies stream through this computer.</p>
+      {/if}
+      {#if settings.destinations.length > 1}
+        <p class="note">The source is read once and written to every enabled destination in parallel.</p>
+      {/if}
+    </section>
+
+    <!-- organize -->
+    <section>
+      <h3>Organize</h3>
+      <div class="field two">
+        <label>Project <input type="text" bind:value={settings.project} placeholder="e.g. Wedding_Hansen" spellcheck="false" /></label>
+        <label>Camera <input type="text" bind:value={settings.camera} placeholder="volume name" spellcheck="false" /></label>
+      </div>
+      <label class="field">
+        Folder
+        <input type="text" class="mono-in" bind:this={folderInput} bind:value={settings.folderTemplate} spellcheck="false" />
+      </label>
+      <div class="tokens">
+        {#each FOLDER_TOKENS as t (t)}<button onclick={() => insertToken(folderInput, "folderTemplate", t)}>{t}</button>{/each}
+      </div>
+      <label class="toggle">
+        <button class="switch" class:on={settings.keepStructure} onclick={() => (settings.keepStructure = !settings.keepStructure)} aria-label="Keep structure"></button>
+        <span>Keep source folder structure <small>(recommended for video: XAVC, P2, AVCHD)</small></span>
+      </label>
+      <label class="field">
+        Rename files <small class="muted">(optional)</small>
+        <input type="text" class="mono-in" bind:this={nameInput} bind:value={settings.renameTemplate} placeholder="keep original names" spellcheck="false" />
+      </label>
+      <div class="tokens">
+        {#each NAME_TOKENS as t (t)}<button onclick={() => insertToken(nameInput, "renameTemplate", t)}>{t}</button>{/each}
+      </div>
+      {#if example}
+        <div class="example">
+          <span class="muted">Example</span>
+          <code>{dests[0]?.label ?? "Destination"}/{example}</code>
+        </div>
+      {/if}
+    </section>
+
+    <!-- safety -->
+    <section>
+      <h3>Verification</h3>
+      <div class="seg full">
+        <button class:on={settings.verify === "none"} onclick={() => (settings.verify = "none")}>Off</button>
+        <button class:on={settings.verify === "size"} onclick={() => (settings.verify = "size")}>Size</button>
+        <button class:on={settings.verify === "hash"} onclick={() => (settings.verify = "hash")}><Icon name="shield" size={12} /> Checksum</button>
+      </div>
+      {#if settings.verify === "hash"}
+        <p class="note">Every copy is flushed, re-read from the destination bypassing caches, and compared with the source checksum before it is given its final name.</p>
+      {/if}
+      <div class="field two">
+        <label>
+          Checksum
+          <select bind:value={settings.hash}>
+            <option value="xxh64">xxHash64 (fast, MHL)</option>
+            <option value="xxh3">XXH3 (fastest, no MHL)</option>
+            <option value="md5">MD5 (compatible)</option>
+            <option value="sha1">SHA-1</option>
+          </select>
+        </label>
+        <label>
+          Parallel files
+          <select bind:value={settings.parallel}>
+            {#each [1, 2, 3, 4, 6, 8] as n (n)}<option value={n}>{n}{n === 2 ? " (default)" : ""}</option>{/each}
+          </select>
+        </label>
+      </div>
+      <label class="toggle">
+        <button class="switch" class:on={settings.mhl} onclick={() => (settings.mhl = !settings.mhl)} aria-label="MHL"></button>
+        <span>Write MHL + CSV report{#if settings.mhl && settings.hash === "xxh3"} <small>(CSV only: MHL doesn't support XXH3)</small>{/if}</span>
+      </label>
+      <label class="toggle">
+        <button class="switch" class:on={settings.skipExisting} onclick={() => (settings.skipExisting = !settings.skipExisting)} aria-label="Skip"></button>
+        <span>Skip files already at destination</span>
+      </label>
+      <label class="toggle">
+        <button class="switch" class:on={settings.includeSidecars} onclick={() => (settings.includeSidecars = !settings.includeSidecars)} aria-label="Sidecars"></button>
+        <span>Include sidecars <small>(XMP, XML, THM, LRV…)</small></span>
+      </label>
+    </section>
+  </div>
+
+  <footer class="go">
+    {#if problems.length}
+      <div class="problem"><Icon name="warn" size={13} /> {problems[0]}</div>
+    {/if}
+    <button class="btn primary ingest" disabled={!canIngest} onclick={() => startIngest()}>
+      <Icon name="download" size={16} stroke={2} />
+      {#if !dests.length}
+        Add a destination
+      {:else if !sel.length}
+        Select files to ingest
+      {:else}
+        Ingest {c.total} file{c.total === 1 ? "" : "s"} · {bytes(c.size)}
+      {/if}
+    </button>
+    <div class="sub">
+      {#if dests.length}to {dests.map((d) => d.label).join(" + ")}{/if}
+      {#if running}<span> · {running} running</span>{/if}
+    </div>
+  </footer>
+</aside>
+
+<style>
+  .inspector {
+    display: flex;
+    flex-direction: column;
+    background: var(--panel);
+    border-left: 1px solid var(--line);
+    min-width: 0;
+    min-height: 0;
+  }
+  .titlebar {
+    height: var(--titlebar);
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    padding: 0 8px;
+    border-bottom: 1px solid var(--line);
+  }
+  .nodrag {
+    -webkit-app-region: no-drag;
+  }
+  .scroll {
+    flex: 1;
+    overflow-y: auto;
+    min-height: 0;
+  }
+  section {
+    padding: 14px 16px;
+    border-bottom: 1px solid var(--line);
+  }
+  h3 {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin: 0 0 10px;
+    font-size: 11px;
+    font-weight: 650;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    height: 20px;
+  }
+  .sum {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+  }
+  .big {
+    font-size: 22px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+  }
+  .big small {
+    font-size: 12px;
+    color: var(--muted);
+    font-weight: 500;
+  }
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin: 8px 0 10px;
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    padding: 2px 7px;
+    border-radius: 10px;
+    background: var(--panel-3);
+    color: var(--text-2);
+  }
+  .chip.raw {
+    color: var(--raw);
+  }
+  .chip.vid {
+    color: var(--vid);
+  }
+  .chip.aud {
+    color: var(--aud);
+  }
+  .chip.ok {
+    color: var(--ok);
+  }
+  .row-btns {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .row-btns .btn {
+    height: 26px;
+    font-size: 12px;
+  }
+  .muted {
+    color: var(--muted);
+  }
+  .dest {
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+    padding: 10px;
+    border-radius: 8px;
+    background: var(--panel-2);
+    border: 1px solid var(--line);
+    margin-bottom: 8px;
+  }
+  .dest .switch {
+    margin-top: 3px;
+  }
+  .dest.off {
+    opacity: 0.55;
+  }
+  .dest.bad {
+    border-color: rgba(255, 90, 79, 0.4);
+  }
+  .dmeta {
+    flex: 1;
+    min-width: 0;
+  }
+  .dname {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .label-in {
+    border: 0 !important;
+    background: transparent !important;
+    padding: 0 !important;
+    font-weight: 600;
+    box-shadow: none !important;
+  }
+  .net {
+    color: var(--info);
+    display: inline-flex;
+  }
+  .dpath {
+    font-size: 11px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+  }
+  .dbar {
+    position: relative;
+    height: 4px;
+    border-radius: 3px;
+    background: var(--line);
+    margin: 7px 0 3px;
+    overflow: hidden;
+    display: flex;
+  }
+  .dbar i {
+    display: block;
+    height: 100%;
+    background: #6b6b74;
+  }
+  .dbar b {
+    display: block;
+    height: 100%;
+    background: var(--accent);
+  }
+  .dfree {
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .dwarn {
+    font-size: 11px;
+    color: var(--err);
+    margin-top: 4px;
+  }
+  .server {
+    display: flex;
+    gap: 6px;
+    margin-top: 8px;
+  }
+  .note {
+    font-size: 11.5px;
+    color: var(--muted);
+    margin: 8px 0 0;
+    line-height: 1.45;
+  }
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 11.5px;
+    color: var(--text-2);
+    margin-bottom: 8px;
+  }
+  .field.two {
+    flex-direction: row;
+    gap: 8px;
+  }
+  .field.two label {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+  .mono-in {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+  }
+  .tokens {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin: -2px 0 10px;
+  }
+  .tokens button {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 10.5px;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: var(--panel-3);
+    color: var(--text-2);
+  }
+  .tokens button:hover {
+    color: var(--accent);
+    background: var(--accent-soft);
+  }
+  .toggle {
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+    margin: 9px 0;
+    color: var(--text-2);
+    font-size: 12.5px;
+  }
+  .toggle .switch {
+    margin-top: 1px;
+  }
+  .toggle small {
+    color: var(--muted);
+  }
+  .example {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    font-size: 11px;
+    background: var(--bg);
+    border: 1px solid var(--line);
+    padding: 8px;
+    border-radius: 6px;
+  }
+  .example code {
+    font-size: 11px;
+    color: var(--accent);
+    word-break: break-all;
+    user-select: text;
+  }
+  .seg.full {
+    display: flex;
+    margin-bottom: 4px;
+  }
+  .seg.full button {
+    flex: 1;
+    justify-content: center;
+  }
+  .go {
+    flex: none;
+    padding: 12px 16px 14px;
+    border-top: 1px solid var(--line);
+    background: var(--panel);
+  }
+  .ingest {
+    width: 100%;
+    height: 40px;
+    font-size: 14px;
+    border-radius: 8px;
+  }
+  .sub {
+    font-size: 11px;
+    color: var(--muted);
+    text-align: center;
+    margin-top: 6px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .problem {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    color: var(--err);
+    font-size: 12px;
+    margin-bottom: 8px;
+  }
+</style>

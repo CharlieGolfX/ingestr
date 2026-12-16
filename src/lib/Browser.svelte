@@ -1,0 +1,874 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import { SvelteSet } from "svelte/reactivity";
+  import Icon from "./Icon.svelte";
+  import { open } from "@tauri-apps/plugin-dialog";
+  import { thumbUrl, type FileEntry } from "./api";
+  import { bytes, dateTime, shortDateTime } from "./format";
+  import { counts, currentScan, currentVolume, matchesFilter, openFolder as showFolder, openSource, rescan, selectedFiles, selection, settings, sourceName, startIngest, ui, visibleFiles, type Filter } from "./store.svelte";
+
+  const files = $derived(visibleFiles());
+  const scan = $derived(currentScan());
+  const vol = $derived(currentVolume());
+  const failed = new SvelteSet<string>();
+  const loaded = new SvelteSet<string>();
+
+  // ---- layout / virtualization
+  let el = $state<HTMLDivElement | undefined>();
+  let width = $state(800);
+  let height = $state(600);
+  let scrollTop = $state(0);
+  const PAD = 14;
+  const GAP = 10;
+  const CAP = 44;
+  const LIST_ROW = 30;
+
+  const cols = $derived(Math.max(1, Math.floor((width - PAD * 2 + GAP) / (settings.tile + GAP))));
+  const tileW = $derived((width - PAD * 2 - GAP * (cols - 1)) / cols);
+  const thumbH = $derived(Math.round((tileW * 2) / 3));
+  const rowH = $derived(settings.view === "grid" ? thumbH + CAP + GAP : LIST_ROW);
+  const rows = $derived(settings.view === "grid" ? Math.ceil(files.length / cols) : files.length);
+  const totalH = $derived(rows * rowH + PAD * 2);
+  const perRow = $derived(settings.view === "grid" ? cols : 1);
+  const firstRow = $derived(Math.max(0, Math.floor((scrollTop - PAD) / rowH) - 2));
+  const lastRow = $derived(Math.min(rows, Math.ceil((scrollTop + height) / rowH) + 2));
+  const slice = $derived(files.slice(firstRow * perRow, lastRow * perRow).map((f, k) => ({ f, i: firstRow * perRow + k })));
+
+  onMount(() => {
+    const ro = new ResizeObserver(() => {
+      if (!el) return;
+      width = el.clientWidth;
+      height = el.clientHeight;
+    });
+    if (el) ro.observe(el);
+    return () => ro.disconnect();
+  });
+
+  // reset scroll when the list identity changes
+  $effect(() => {
+    void ui.source;
+    void ui.folder;
+    void ui.filter;
+    if (el) el.scrollTop = 0;
+  });
+
+  function pos(i: number) {
+    if (settings.view === "list") return { x: 0, y: PAD + i * LIST_ROW };
+    const r = Math.floor(i / cols);
+    const c = i % cols;
+    return { x: PAD + c * (tileW + GAP), y: PAD + r * rowH };
+  }
+
+  function ensureVisible(i: number) {
+    if (!el) return;
+    const { y } = pos(i);
+    const h = settings.view === "grid" ? thumbH + CAP : LIST_ROW;
+    if (y < el.scrollTop + PAD) el.scrollTop = y - PAD;
+    else if (y + h > el.scrollTop + el.clientHeight - PAD) el.scrollTop = y + h - el.clientHeight + PAD;
+  }
+
+  // ---- selection
+  function clickItem(e: MouseEvent, f: FileEntry, i: number) {
+    if (e.shiftKey && ui.anchor >= 0) {
+      const [a, b] = [Math.min(ui.anchor, i), Math.max(ui.anchor, i)];
+      if (!(e.metaKey || e.ctrlKey)) selection.clear();
+      for (let k = a; k <= b; k++) selection.add(files[k].path);
+    } else if (e.metaKey || e.ctrlKey) {
+      if (selection.has(f.path)) selection.delete(f.path);
+      else selection.add(f.path);
+      ui.anchor = i;
+    } else {
+      selection.clear();
+      selection.add(f.path);
+      ui.anchor = i;
+    }
+    ui.focus = f.path;
+  }
+
+  function toggle(e: MouseEvent, f: FileEntry, i: number) {
+    e.stopPropagation();
+    if (selection.has(f.path)) selection.delete(f.path);
+    else selection.add(f.path);
+    ui.anchor = i;
+    ui.focus = f.path;
+  }
+
+  function move(delta: number, extend: boolean) {
+    if (!files.length) return;
+    let i = files.findIndex((f) => f.path === ui.focus);
+    i = i < 0 ? 0 : Math.max(0, Math.min(files.length - 1, i + delta));
+    const f = files[i];
+    if (extend) {
+      if (ui.anchor < 0) ui.anchor = i;
+      selection.clear();
+      const [a, b] = [Math.min(ui.anchor, i), Math.max(ui.anchor, i)];
+      for (let k = a; k <= b; k++) selection.add(files[k].path);
+    } else {
+      selection.clear();
+      selection.add(f.path);
+      ui.anchor = i;
+    }
+    ui.focus = f.path;
+    ensureVisible(i);
+  }
+
+  export function selectAll() {
+    for (const f of files) selection.add(f.path);
+  }
+  export function selectNew() {
+    selection.clear();
+    for (const f of files) if (!f.ingested) selection.add(f.path);
+  }
+
+  function onKey(e: KeyboardEvent) {
+    const t = e.target as HTMLElement;
+    if (t && (t.tagName === "INPUT" || t.tagName === "SELECT" || t.tagName === "TEXTAREA")) return;
+    const mod = e.metaKey || e.ctrlKey;
+    if (ui.viewer) return; // viewer handles its own keys
+    if (ui.showSettings) return; // settings dialog is open
+    switch (e.key) {
+      case "ArrowRight":
+        move(1, e.shiftKey);
+        break;
+      case "ArrowLeft":
+        move(-1, e.shiftKey);
+        break;
+      case "ArrowDown":
+        move(settings.view === "grid" ? cols : 1, e.shiftKey);
+        break;
+      case "ArrowUp":
+        move(settings.view === "grid" ? -cols : -1, e.shiftKey);
+        break;
+      case " ":
+        if (ui.focus) ui.viewer = ui.focus;
+        else if (files[0]) ui.viewer = ui.focus = files[0].path;
+        break;
+      case "Enter":
+        if (mod) startIngest();
+        else if (ui.focus) ui.viewer = ui.focus;
+        break;
+      case "a":
+        if (mod && e.shiftKey) selection.clear();
+        else if (mod) selectAll();
+        else return;
+        break;
+      case "n":
+        if (!mod) selectNew();
+        else return;
+        break;
+      case "Escape":
+        selection.clear();
+        break;
+      case "=":
+      case "+":
+        settings.tile = Math.min(420, settings.tile + 24);
+        break;
+      case "-":
+        settings.tile = Math.max(110, settings.tile - 24);
+        break;
+      case "1":
+      case "2":
+      case "3":
+      case "4":
+      case "5":
+        if (mod) return;
+        ui.filter = (["media", "photo", "video", "audio", "other"] as Filter[])[+e.key - 1];
+        break;
+      default:
+        return;
+    }
+    e.preventDefault();
+  }
+
+  // ---- marquee (rubber-band) selection in grid view
+  let marquee: { x0: number; y0: number; x1: number; y1: number; base: Set<string> } | null = $state(null);
+  function onBgDown(e: MouseEvent) {
+    if (e.button !== 0 || settings.view !== "grid" || !el) return;
+    if ((e.target as HTMLElement).closest(".tile")) return;
+    const r = el.getBoundingClientRect();
+    const x = e.clientX - r.left;
+    const y = e.clientY - r.top + el.scrollTop;
+    if (!(e.metaKey || e.ctrlKey || e.shiftKey)) selection.clear();
+    marquee = { x0: x, y0: y, x1: x, y1: y, base: new Set(selection) };
+    const mv = (ev: MouseEvent) => {
+      if (!marquee || !el) return;
+      marquee.x1 = ev.clientX - r.left;
+      marquee.y1 = ev.clientY - r.top + el.scrollTop;
+      if (ev.clientY > r.bottom - 20) el.scrollTop += 18;
+      if (ev.clientY < r.top + 20) el.scrollTop -= 18;
+      const [ax, bx] = [Math.min(marquee.x0, marquee.x1), Math.max(marquee.x0, marquee.x1)];
+      const [ay, by] = [Math.min(marquee.y0, marquee.y1), Math.max(marquee.y0, marquee.y1)];
+      const r0 = Math.max(0, Math.floor((ay - PAD) / rowH));
+      const r1 = Math.min(rows - 1, Math.floor((by - PAD) / rowH));
+      selection.clear();
+      for (const p of marquee.base) selection.add(p);
+      for (let rr = r0; rr <= r1; rr++) {
+        for (let c = 0; c < cols; c++) {
+          const i = rr * cols + c;
+          if (i >= files.length) break;
+          const p = pos(i);
+          if (p.x + tileW >= ax && p.x <= bx && p.y + thumbH + CAP >= ay && p.y <= by) selection.add(files[i].path);
+        }
+      }
+    };
+    const up = () => {
+      marquee = null;
+      window.removeEventListener("mousemove", mv);
+      window.removeEventListener("mouseup", up);
+    };
+    window.addEventListener("mousemove", mv);
+    window.addEventListener("mouseup", up);
+  }
+
+  // ---- toolbar data
+  const all = $derived(scan?.files ?? []);
+  const filterCounts = $derived({
+    media: all.filter((f) => matchesFilter(f, "media")).length,
+    photo: all.filter((f) => matchesFilter(f, "photo")).length,
+    video: all.filter((f) => matchesFilter(f, "video")).length,
+    audio: all.filter((f) => matchesFilter(f, "audio")).length,
+    other: all.filter((f) => matchesFilter(f, "other")).length,
+  });
+  const sel = $derived(counts(selectedFiles()));
+  /** Breadcrumb for folder-by-folder browsing: [{ name, rel }] from the source root down. */
+  const crumbs = $derived(
+    ui.folder ? ui.folder.split("/").map((name, i, parts) => ({ name, rel: parts.slice(0, i + 1).join("/") })) : [],
+  );
+  const fresh = $derived(files.filter((f) => !f.ingested).length);
+
+  const FILTERS: { k: Filter; label: string; icon: string }[] = [
+    { k: "media", label: "All media", icon: "sparkle" },
+    { k: "photo", label: "Photos", icon: "photo" },
+    { k: "video", label: "Video", icon: "video" },
+    { k: "audio", label: "Audio", icon: "audio" },
+    { k: "other", label: "Other", icon: "file" },
+  ];
+
+  const kindIcon = (k: string) => (k === "raw" || k === "photo" ? "photo" : k === "video" ? "video" : k === "audio" ? "audio" : "file");
+
+  async function openFolder() {
+    const p = await open({ directory: true, multiple: false });
+    if (typeof p === "string") {
+      if (!settings.sources.includes(p)) settings.sources.push(p);
+      openSource(p);
+    }
+  }
+</script>
+
+<svelte:window onkeydown={onKey} />
+
+<section class="browser">
+  <header class="toolbar drag" data-tauri-drag-region>
+    <div class="title" data-tauri-drag-region>
+      {#if ui.source}
+        {#if scan && !scan.recursive && crumbs.length}
+          <button class="crumb nodrag" onclick={() => showFolder("")}>{sourceName(ui.source)}</button>
+          {#each crumbs as c, k (c.rel)}
+            <span class="crumb-sep">›</span>
+            {#if k === crumbs.length - 1}<span class="src">{c.name}</span>{:else}<button class="crumb nodrag" onclick={() => showFolder(c.rel)}>{c.name}</button>{/if}
+          {/each}
+        {:else}
+          <span class="src">{sourceName(ui.source)}</span>
+        {/if}
+        {#if vol?.hint}<span class="hint">{vol.hint}</span>{/if}
+        <button class="btn ghost icon nodrag" title="Rescan" onclick={() => rescan()}>
+          <span class:spin={ui.scanning}><Icon name="refresh" size={14} /></span>
+        </button>
+      {:else}
+        <span class="src muted">No source</span>
+      {/if}
+    </div>
+    <div class="spacer" data-tauri-drag-region></div>
+    <div class="search nodrag">
+      <Icon name="search" size={14} />
+      <input type="search" placeholder="Filter by name" bind:value={ui.search} spellcheck="false" />
+    </div>
+    <div class="seg nodrag">
+      <button class:on={settings.view === "grid"} title="Grid" onclick={() => (settings.view = "grid")}><Icon name="grid" size={14} /></button>
+      <button class:on={settings.view === "list"} title="List" onclick={() => (settings.view = "list")}><Icon name="list" size={14} /></button>
+    </div>
+  </header>
+
+  {#if scan}
+    <div class="filters">
+      <div class="seg">
+        {#each FILTERS as f (f.k)}
+          <button class:on={ui.filter === f.k} onclick={() => (ui.filter = f.k)} disabled={f.k !== "media" && !filterCounts[f.k]}>
+            <Icon name={f.icon} size={13} />
+            {f.label}
+            <span class="n">{filterCounts[f.k]}</span>
+          </button>
+        {/each}
+      </div>
+      <label class="chk" title="Show only files that have not been ingested before">
+        <button class="switch" class:on={ui.onlyNew} onclick={() => (ui.onlyNew = !ui.onlyNew)} aria-label="Only new"></button>
+        New only
+      </label>
+      <div class="spacer"></div>
+      <select bind:value={ui.sort} class="sort">
+        <option value="name">Name</option>
+        <option value="date">Date</option>
+        <option value="size">Size</option>
+        <option value="type">Type</option>
+      </select>
+      <button class="btn ghost icon" title="Reverse order" onclick={() => (ui.sortDesc = !ui.sortDesc)}>{ui.sortDesc ? "↓" : "↑"}</button>
+      {#if settings.view === "grid"}
+        <input class="zoom" type="range" min="110" max="420" step="2" bind:value={settings.tile} title="Thumbnail size (+/−)" />
+      {/if}
+    </div>
+  {/if}
+
+  <div class="viewport" bind:this={el} onscroll={() => el && (scrollTop = el.scrollTop)} onmousedown={onBgDown} role="listbox" tabindex="-1" aria-multiselectable="true">
+    {#if !ui.source}
+      <div class="placeholder">
+        <div class="hero"><Icon name="card" size={44} stroke={1.2} /></div>
+        <h2>Insert a card to begin</h2>
+        <p>SD, CFexpress, CFast, SSDs and cameras are detected automatically and opened here.<br />New files are pre-selected, so you can ingest with one click.</p>
+        <button class="btn" onclick={openFolder}><Icon name="folder" size={14} /> Open a folder…</button>
+      </div>
+    {:else if ui.scanning && !scan}
+      <div class="placeholder"><div class="spinner"></div><p>Reading storage media…</p></div>
+    {:else if ui.scanError}
+      <div class="placeholder"><Icon name="warn" size={28} /><p>{ui.scanError}</p></div>
+    {:else if scan && !files.length}
+      <div class="placeholder">
+        <p>
+          {#if ui.onlyNew}Everything here has already been ingested.
+          {:else if !scan.recursive && !scan.files.length && scan.folders.length}No files in this folder. Open a subfolder on the left.
+          {:else}No files match.{/if}
+        </p>
+      </div>
+    {:else}
+      {#if settings.view === "list"}
+        <div class="list-head" style="top:0">
+          <span class="c-name">Name</span><span class="c-type">Type</span><span class="c-size">Size</span><span class="c-date">Date</span><span class="c-dir">Folder</span><span class="c-st">Status</span>
+        </div>
+      {/if}
+      <div class="canvas" style="height:{totalH}px">
+        {#each slice as { f, i } (f.path)}
+          {@const p = pos(i)}
+          {#if settings.view === "grid"}
+            <div
+              class="tile"
+              class:sel={selection.has(f.path)}
+              class:focus={ui.focus === f.path}
+              style="transform:translate({p.x}px,{p.y}px);width:{tileW}px"
+              onclick={(e) => clickItem(e, f, i)}
+              ondblclick={() => (ui.viewer = ui.focus = f.path)}
+              role="option"
+              aria-selected={selection.has(f.path)}
+              tabindex="-1"
+              onkeydown={() => {}}
+            >
+              <div class="thumb" style="height:{thumbH}px">
+                {#if f.kind !== "other" && f.kind !== "sidecar" && !failed.has(f.path)}
+                  <img
+                    src={thumbUrl(f.path)}
+                    alt=""
+                    decoding="async"
+                    draggable="false"
+                    class:loaded={loaded.has(f.path)}
+                    onload={() => loaded.add(f.path)}
+                    onerror={() => failed.add(f.path)}
+                  />
+                {:else}
+                  <div class="kind-ico"><Icon name={kindIcon(f.kind)} size={34} stroke={1.2} /></div>
+                {/if}
+                <span class="ext {f.kind}">{f.ext.toUpperCase() || "—"}</span>
+                {#if f.pair}<span class="pair" title="Paired with {f.pair}">+{f.pair.split(".").pop()?.toUpperCase()}</span>{/if}
+                {#if f.ingested}<span class="done" title="Already ingested"><Icon name="check" size={11} stroke={2.4} /></span>{/if}
+                <button class="check" onclick={(e) => toggle(e, f, i)} aria-label="Toggle selection">
+                  {#if selection.has(f.path)}<Icon name="check" size={12} stroke={2.6} />{/if}
+                </button>
+              </div>
+              <div class="cap">
+                <div class="fname" title={f.rel}>{f.name}</div>
+                <div class="fmeta">{bytes(f.size)} · {shortDateTime(f.mtime)}</div>
+              </div>
+            </div>
+          {:else}
+            <div
+              class="row"
+              class:sel={selection.has(f.path)}
+              class:focus={ui.focus === f.path}
+              class:odd={i % 2 === 1}
+              style="transform:translateY({p.y}px)"
+              onclick={(e) => clickItem(e, f, i)}
+              ondblclick={() => (ui.viewer = ui.focus = f.path)}
+              role="option"
+              aria-selected={selection.has(f.path)}
+              tabindex="-1"
+              onkeydown={() => {}}
+            >
+              <span class="c-name">
+                <button class="check small" onclick={(e) => toggle(e, f, i)} aria-label="Toggle selection">
+                  {#if selection.has(f.path)}<Icon name="check" size={10} stroke={2.6} />{/if}
+                </button>
+                <span class="kind {f.kind}"><Icon name={kindIcon(f.kind)} size={13} /></span>
+                <span class="nm">{f.name}</span>
+                {#if f.sidecars.length}<span class="side" title={f.sidecars.map((s) => s.split(/[\\/]/).pop()).join(", ")}>+{f.sidecars.length}</span>{/if}
+              </span>
+              <span class="c-type">{f.ext.toUpperCase()}</span>
+              <span class="c-size">{bytes(f.size)}</span>
+              <span class="c-date">{dateTime(f.mtime)}</span>
+              <span class="c-dir">{f.rel.includes("/") ? f.rel.slice(0, f.rel.lastIndexOf("/")) : "/"}</span>
+              <span class="c-st">{#if f.ingested}<span class="ok">✓ Ingested</span>{:else}<span class="new">New</span>{/if}</span>
+            </div>
+          {/if}
+        {/each}
+        {#if marquee}
+          <div
+            class="marquee"
+            style="left:{Math.min(marquee.x0, marquee.x1)}px;top:{Math.min(marquee.y0, marquee.y1)}px;width:{Math.abs(marquee.x1 - marquee.x0)}px;height:{Math.abs(marquee.y1 - marquee.y0)}px"
+          ></div>
+        {/if}
+      </div>
+    {/if}
+  </div>
+
+  {#if scan}
+    <footer class="status">
+      <span>{files.length} items</span>
+      {#if fresh && fresh !== files.length}<span class="dot">·</span><span class="new-n">{fresh} new</span>{/if}
+      <span class="dot">·</span>
+      <span class:hl={sel.total > 0}>{sel.total} selected{sel.total ? ` (${bytes(sel.size)})` : ""}</span>
+      <div class="spacer"></div>
+      <span class="hints">
+        <span class="kbd">Space</span> preview <span class="kbd">N</span> select new <span class="kbd">⌘A</span> all <span class="kbd">⌘↩</span> ingest
+      </span>
+    </footer>
+  {/if}
+</section>
+
+<style>
+  .browser {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    background: var(--bg);
+  }
+  .toolbar {
+    height: var(--titlebar);
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 0 12px 0 14px;
+    border-bottom: 1px solid var(--line);
+  }
+  .nodrag,
+  .toolbar button,
+  .toolbar input {
+    -webkit-app-region: no-drag;
+  }
+  .title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .src {
+    font-weight: 650;
+    font-size: 14px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .crumb {
+    background: none;
+    border: 0;
+    padding: 0;
+    font: inherit;
+    font-size: 14px;
+    color: var(--muted);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .crumb:hover {
+    color: inherit;
+    text-decoration: underline;
+  }
+  .crumb-sep {
+    color: var(--muted);
+    margin: 0 -3px;
+  }
+  .muted {
+    color: var(--muted);
+    font-weight: 500;
+  }
+  .hint {
+    font-size: 11px;
+    color: var(--accent);
+    background: var(--accent-soft);
+    padding: 1px 7px;
+    border-radius: 9px;
+    white-space: nowrap;
+  }
+  .spin {
+    display: inline-flex;
+    animation: spin 0.9s linear infinite;
+  }
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+  .spacer {
+    flex: 1;
+    align-self: stretch;
+  }
+  .search {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--panel-2);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 0 8px;
+    color: var(--muted);
+    width: 200px;
+  }
+  .search input {
+    border: 0;
+    background: transparent;
+    padding: 5px 0;
+    box-shadow: none;
+  }
+  .filters {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 14px;
+    border-bottom: 1px solid var(--line);
+    flex: none;
+  }
+  .filters .n {
+    font-size: 10.5px;
+    color: var(--muted);
+    margin-left: 2px;
+  }
+  .filters button:disabled {
+    opacity: 0.35;
+  }
+  .chk {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    color: var(--text-2);
+    white-space: nowrap;
+  }
+  .sort {
+    width: auto;
+    padding: 3px 6px;
+  }
+  .zoom {
+    width: 90px;
+    accent-color: var(--accent);
+  }
+  .viewport {
+    flex: 1;
+    overflow-y: auto;
+    overflow-x: hidden;
+    position: relative;
+    outline: none;
+    min-height: 0;
+  }
+  .canvas {
+    position: relative;
+  }
+  .tile {
+    position: absolute;
+    top: 0;
+    left: 0;
+    border-radius: var(--radius);
+    padding: 0;
+    will-change: transform;
+    contain: layout paint;
+  }
+  .thumb {
+    position: relative;
+    border-radius: var(--radius);
+    background: #0d0d0f;
+    overflow: hidden;
+    display: grid;
+    place-items: center;
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.04);
+  }
+  .thumb img {
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+    opacity: 0;
+    transition: opacity 0.18s;
+  }
+  .thumb img.loaded {
+    opacity: 1;
+  }
+  .kind-ico {
+    color: #4a4a52;
+  }
+  .tile.sel .thumb {
+    box-shadow: 0 0 0 2px var(--accent);
+  }
+  .tile.focus .thumb {
+    box-shadow: 0 0 0 2px var(--accent), 0 0 0 5px var(--accent-soft);
+  }
+  .tile:not(.sel).focus .thumb {
+    box-shadow: 0 0 0 2px var(--line-2);
+  }
+  .ext {
+    position: absolute;
+    left: 6px;
+    top: 6px;
+    font-size: 9.5px;
+    font-weight: 750;
+    letter-spacing: 0.04em;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: rgba(0, 0, 0, 0.62);
+    color: #ddd;
+    backdrop-filter: blur(6px);
+  }
+  .ext.raw {
+    color: var(--raw);
+  }
+  .ext.video {
+    color: var(--vid);
+  }
+  .ext.audio {
+    color: var(--aud);
+  }
+  .pair {
+    position: absolute;
+    left: 6px;
+    bottom: 6px;
+    font-size: 9px;
+    font-weight: 700;
+    padding: 1px 4px;
+    border-radius: 4px;
+    background: rgba(0, 0, 0, 0.6);
+    color: var(--muted);
+  }
+  .done {
+    position: absolute;
+    right: 32px;
+    top: 6px;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    background: var(--ok);
+    color: #08210f;
+  }
+  .check {
+    position: absolute;
+    right: 6px;
+    top: 6px;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    border: 1.5px solid rgba(255, 255, 255, 0.7);
+    background: rgba(0, 0, 0, 0.35);
+    display: grid;
+    place-items: center;
+    opacity: 0;
+    transition: opacity 0.1s;
+    color: var(--accent-ink);
+  }
+  .tile:hover .check,
+  .tile.sel .check {
+    opacity: 1;
+  }
+  .tile.sel .check,
+  .row.sel .check {
+    background: var(--accent);
+    border-color: var(--accent);
+  }
+  .check.small {
+    position: static;
+    width: 15px;
+    height: 15px;
+    opacity: 1;
+    border-color: var(--line-2);
+    flex: none;
+  }
+  .cap {
+    padding: 6px 2px 0;
+    height: 44px;
+  }
+  .fname {
+    font-size: 12px;
+    font-weight: 550;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .tile.sel .fname {
+    color: var(--accent);
+  }
+  .fmeta {
+    font-size: 11px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+  }
+  .marquee {
+    position: absolute;
+    border: 1px solid var(--accent);
+    background: rgba(245, 166, 35, 0.1);
+    border-radius: 3px;
+    pointer-events: none;
+  }
+
+  /* list */
+  .list-head,
+  .row {
+    display: grid;
+    grid-template-columns: minmax(200px, 3fr) 70px 90px 140px minmax(100px, 2fr) 100px;
+    align-items: center;
+    gap: 10px;
+    padding: 0 16px;
+  }
+  .list-head {
+    position: sticky;
+    z-index: 2;
+    height: 28px;
+    background: var(--bg);
+    border-bottom: 1px solid var(--line);
+    font-size: 11px;
+    color: var(--muted);
+    font-weight: 600;
+  }
+  .row {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 0;
+    height: 30px;
+    font-size: 12px;
+    color: var(--text-2);
+  }
+  .row.odd {
+    background: rgba(255, 255, 255, 0.015);
+  }
+  .row.sel {
+    background: var(--accent-soft);
+    color: var(--text);
+  }
+  .row.focus {
+    box-shadow: inset 2px 0 0 var(--accent);
+  }
+  .row span {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .c-name {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .c-name .nm {
+    color: var(--text);
+  }
+  .kind {
+    display: inline-flex;
+    color: var(--muted);
+  }
+  .kind.raw,
+  .kind.photo {
+    color: var(--raw);
+  }
+  .kind.video {
+    color: var(--vid);
+  }
+  .kind.audio {
+    color: var(--aud);
+  }
+  .side {
+    font-size: 10px;
+    color: var(--muted);
+    border: 1px solid var(--line-2);
+    border-radius: 4px;
+    padding: 0 4px;
+  }
+  .c-size,
+  .c-date {
+    font-variant-numeric: tabular-nums;
+  }
+  .ok {
+    color: var(--ok);
+  }
+  .new {
+    color: var(--accent);
+  }
+
+  .placeholder {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    color: var(--muted);
+    text-align: center;
+    padding: 40px;
+  }
+  .placeholder h2 {
+    margin: 6px 0 0;
+    color: var(--text);
+    font-size: 20px;
+    font-weight: 650;
+  }
+  .placeholder p {
+    margin: 0 0 8px;
+    max-width: 440px;
+  }
+  .hero {
+    width: 88px;
+    height: 88px;
+    border-radius: 22px;
+    display: grid;
+    place-items: center;
+    color: var(--accent);
+    background: radial-gradient(circle at 30% 20%, rgba(245, 166, 35, 0.22), rgba(245, 166, 35, 0.05));
+    box-shadow: inset 0 0 0 1px rgba(245, 166, 35, 0.25);
+  }
+  .spinner {
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    border: 2.5px solid var(--line-2);
+    border-top-color: var(--accent);
+    animation: spin 0.8s linear infinite;
+  }
+  .status {
+    flex: none;
+    height: 28px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 14px;
+    border-top: 1px solid var(--line);
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+  .status .hl {
+    color: var(--text);
+    font-weight: 550;
+  }
+  .new-n {
+    color: var(--accent);
+  }
+  .hints {
+    display: flex;
+    gap: 5px;
+    align-items: center;
+  }
+  .hints .kbd {
+    margin-left: 6px;
+  }
+</style>

@@ -1,0 +1,924 @@
+//! The ingest engine.
+//!
+//! Per file:   source ──read once──► [hasher] ──┐
+//!                         │                    ├─► results
+//!                         ├──► [writer dest 1] ─► verifier 1 (re-read, uncached, hash compare)
+//!                         └──► [writer dest 2] ─► verifier 2
+//!
+//! * The card is read exactly once regardless of the number of destinations.
+//! * Reading, hashing and each destination write run concurrently (bounded queues,
+//!   recycled 8 MiB buffers), so throughput = slowest device, not the sum.
+//! * Verification of file N overlaps copying of file N+1.
+//! * Files are written as hidden `.name.ingestrpart` and only renamed into place after
+//!   they verify, so a destination never contains a partial or corrupt file.
+//! * Network hiccups are retried with backoff; one failing destination never stops
+//!   the others.
+
+use crate::history;
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+/// Event sink: (event name, payload). The app forwards to the webview; tools/tests print.
+pub type Emit = Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>;
+
+fn send<T: Serialize>(e: &Emit, name: &str, v: T) {
+    if let Ok(j) = serde_json::to_value(v) {
+        e(name, j);
+    }
+}
+
+const CHUNK: usize = 8 * 1024 * 1024;
+const QUEUE_DEPTH: usize = 6;
+const RETRIES: usize = 3;
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct IngestFile {
+    pub src: String,
+    /// destination path relative to each destination root, '/'-separated
+    pub rel: String,
+    #[serde(default = "yes")]
+    pub record: bool,
+}
+fn yes() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct IngestRequest {
+    pub job_id: String,
+    pub label: String,
+    pub files: Vec<IngestFile>,
+    pub destinations: Vec<String>,
+    /// "none" | "size" | "hash"
+    pub verify: String,
+    /// "xxh64" | "xxh3" | "md5" | "sha1"
+    pub hash: String,
+    pub parallel: usize,
+    pub skip_existing: bool,
+    pub mhl: bool,
+    /// folder (relative to each destination) where reports are written
+    pub report_rel: String,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct Progress {
+    pub job_id: String,
+    pub copied: u64,
+    pub verified: u64,
+    pub total: u64,
+    pub verify_total: u64,
+    pub files_done: usize,
+    pub files_total: usize,
+    pub failed: usize,
+    pub skipped: usize,
+    pub speed: f64,
+    pub eta: f64,
+    pub current: Vec<String>,
+    pub paused: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FileEvent {
+    pub job_id: String,
+    pub index: usize,
+    pub src: String,
+    /// "done" | "skipped" | "failed"
+    pub status: String,
+    pub hash: String,
+    pub error: Option<String>,
+    pub dests: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DoneEvent {
+    pub job_id: String,
+    pub ok: usize,
+    pub skipped: usize,
+    pub failed: usize,
+    pub bytes: u64,
+    pub seconds: f64,
+    pub cancelled: bool,
+    pub reports: Vec<String>,
+    pub errors: Vec<String>,
+}
+
+struct Shared {
+    cancel: AtomicBool,
+    pause: AtomicBool,
+    copied: AtomicU64,
+    verified: AtomicU64,
+    files_done: AtomicUsize,
+    failed: AtomicUsize,
+    skipped: AtomicUsize,
+    current: Mutex<Vec<String>>,
+    made_dirs: Mutex<HashSet<PathBuf>>,
+}
+
+fn jobs() -> &'static Mutex<HashMap<String, Arc<Shared>>> {
+    static J: OnceLock<Mutex<HashMap<String, Arc<Shared>>>> = OnceLock::new();
+    J.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn cancel(job: &str) {
+    if let Some(s) = jobs().lock().get(job) {
+        s.cancel.store(true, SeqCst);
+        s.pause.store(false, SeqCst);
+    }
+}
+
+pub fn pause(job: &str, p: bool) {
+    if let Some(s) = jobs().lock().get(job) {
+        s.pause.store(p, SeqCst);
+    }
+}
+
+// ------------------------------------------------------------------ hashing
+
+enum Hasher {
+    X64(xxhash_rust::xxh64::Xxh64),
+    X3(Box<xxhash_rust::xxh3::Xxh3>),
+    Md5(md5::Md5),
+    Sha1(sha1::Sha1),
+}
+
+impl Hasher {
+    fn new(alg: &str) -> Self {
+        use md5::Digest;
+        match alg {
+            "xxh3" => Hasher::X3(Box::new(xxhash_rust::xxh3::Xxh3::new())),
+            "md5" => Hasher::Md5(md5::Md5::new()),
+            "sha1" => Hasher::Sha1(sha1::Sha1::new()),
+            _ => Hasher::X64(xxhash_rust::xxh64::Xxh64::new(0)),
+        }
+    }
+    fn update(&mut self, b: &[u8]) {
+        use md5::Digest;
+        match self {
+            Hasher::X64(h) => h.update(b),
+            Hasher::X3(h) => h.update(b),
+            Hasher::Md5(h) => h.update(b),
+            Hasher::Sha1(h) => h.update(b),
+        }
+    }
+    fn hex(self) -> String {
+        use md5::Digest;
+        match self {
+            Hasher::X64(h) => format!("{:016x}", h.digest()),
+            Hasher::X3(h) => format!("{:016x}", h.digest()),
+            Hasher::Md5(h) => h.finalize().iter().map(|b| format!("{b:02x}")).collect(),
+            Hasher::Sha1(h) => h.finalize().iter().map(|b| format!("{b:02x}")).collect(),
+        }
+    }
+}
+
+// ------------------------------------------------------------------ OS-level I/O helpers
+
+#[allow(unused_variables)]
+fn no_cache(f: &File) {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        use std::os::unix::io::AsRawFd;
+        libc::fcntl(f.as_raw_fd(), libc::F_NOCACHE, 1);
+    }
+}
+
+#[allow(unused_variables)]
+fn sequential_hint(f: &File) {
+    #[cfg(target_os = "linux")]
+    unsafe {
+        use std::os::unix::io::AsRawFd;
+        libc::posix_fadvise(f.as_raw_fd(), 0, 0, libc::POSIX_FADV_SEQUENTIAL);
+    }
+    #[cfg(target_os = "macos")]
+    unsafe {
+        use std::os::unix::io::AsRawFd;
+        libc::fcntl(f.as_raw_fd(), libc::F_RDAHEAD, 1);
+    }
+}
+
+/// Flush to stable storage and evict from the page cache so verification reads
+/// really come from the destination medium (or the file server), not RAM.
+fn durable(f: &File) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::io::AsRawFd;
+        let fd = f.as_raw_fd();
+        if unsafe { libc::fsync(fd) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        #[cfg(target_os = "linux")]
+        unsafe {
+            libc::posix_fadvise(fd, 0, 0, libc::POSIX_FADV_DONTNEED);
+        }
+        Ok(())
+    }
+    #[cfg(windows)]
+    {
+        f.sync_all()
+    }
+}
+
+fn read_full(f: &mut File, buf: &mut [u8]) -> io::Result<usize> {
+    let mut n = 0;
+    while n < buf.len() {
+        match f.read(&mut buf[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(n)
+}
+
+fn open_read(p: &Path) -> io::Result<File> {
+    let f = File::open(p)?;
+    no_cache(&f);
+    sequential_hint(&f);
+    Ok(f)
+}
+
+fn create_write(p: &Path) -> io::Result<File> {
+    let f = OpenOptions::new().write(true).create(true).truncate(true).open(p)?;
+    no_cache(&f);
+    Ok(f)
+}
+
+fn part_path(final_path: &Path) -> PathBuf {
+    let name = final_path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    final_path.with_file_name(format!(".{name}.ingestrpart"))
+}
+
+fn join_rel(root: &str, rel: &str) -> PathBuf {
+    let mut p = PathBuf::from(root);
+    for c in rel.split('/') {
+        if c.is_empty() || c == "." || c == ".." {
+            continue;
+        }
+        p.push(sanitize(c));
+    }
+    p
+}
+
+pub fn sanitize(c: &str) -> String {
+    let s: String = c
+        .chars()
+        .map(|ch| if matches!(ch, '<' | '>' | ':' | '"' | '\\' | '|' | '?' | '*') || ch.is_control() { '_' } else { ch })
+        .collect();
+    s.trim_end_matches(['.', ' ']).to_string()
+}
+
+fn wait_if_paused(sh: &Shared) {
+    while sh.pause.load(Relaxed) && !sh.cancel.load(Relaxed) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn ensure_dir(sh: &Shared, d: &Path) -> io::Result<()> {
+    if sh.made_dirs.lock().contains(d) {
+        return Ok(());
+    }
+    std::fs::create_dir_all(d)?;
+    sh.made_dirs.lock().insert(d.to_path_buf());
+    Ok(())
+}
+
+// ------------------------------------------------------------------ copy core
+
+/// Copy `src` to all `targets` (part files), reading the source once. Returns the
+/// source hash and a per-target result.
+fn copy_fanout(sh: &Shared, src: &Path, targets: &[PathBuf], alg: &str) -> Result<(String, Vec<Result<(), String>>), String> {
+    let mut f = open_read(src).map_err(|e| format!("read {}: {e}", src.display()))?;
+    let size = f.metadata().map(|m| m.len()).unwrap_or(0);
+
+    // Small files: one read, one write per destination. No threads.
+    if size as usize <= CHUNK {
+        let mut buf = vec![0u8; size as usize];
+        let n = read_full(&mut f, &mut buf).map_err(|e| format!("read: {e}"))?;
+        buf.truncate(n);
+        let mut h = Hasher::new(alg);
+        h.update(&buf);
+        sh.copied.fetch_add(n as u64, Relaxed);
+        let res = targets
+            .iter()
+            .map(|t| {
+                let mut w = create_write(t).map_err(|e| format!("create {}: {e}", t.display()))?;
+                w.write_all(&buf).map_err(|e| format!("write {}: {e}", t.display()))?;
+                durable(&w).map_err(|e| format!("sync {}: {e}", t.display()))
+            })
+            .collect();
+        return Ok((h.hex(), res));
+    }
+
+    let read_err: Mutex<Option<String>> = Mutex::new(None);
+    let (hash, results) = std::thread::scope(|s| {
+        let (htx, hrx) = crossbeam_channel::bounded::<Arc<Vec<u8>>>(QUEUE_DEPTH);
+        let hasher = s.spawn(move || {
+            let mut h = Hasher::new(alg);
+            for c in hrx {
+                h.update(&c);
+            }
+            h.hex()
+        });
+        let mut txs = Vec::new();
+        let mut writers = Vec::new();
+        for t in targets {
+            let (tx, rx) = crossbeam_channel::bounded::<Arc<Vec<u8>>>(QUEUE_DEPTH);
+            txs.push(Some(tx));
+            writers.push(s.spawn(move || -> Result<(), String> {
+                let mut w = create_write(t).map_err(|e| format!("create {}: {e}", t.display()))?;
+                let mut err = None;
+                for c in rx {
+                    if err.is_none() {
+                        if let Err(e) = w.write_all(&c) {
+                            err = Some(format!("write {}: {e}", t.display()));
+                            break; // dropping rx tells the reader to stop feeding us
+                        }
+                    }
+                }
+                if let Some(e) = err {
+                    return Err(e);
+                }
+                durable(&w).map_err(|e| format!("sync {}: {e}", t.display()))
+            }));
+        }
+
+        let mut inflight: VecDeque<Arc<Vec<u8>>> = VecDeque::new();
+        loop {
+            wait_if_paused(sh);
+            if sh.cancel.load(Relaxed) {
+                *read_err.lock() = Some("cancelled".into());
+                break;
+            }
+            // Recycle a buffer every consumer is done with; otherwise allocate.
+            let mut buf = match inflight.front() {
+                Some(a) if Arc::strong_count(a) == 1 => {
+                    let a = inflight.pop_front().unwrap();
+                    let mut v = Arc::try_unwrap(a).unwrap_or_else(|a| (*a).clone());
+                    v.resize(CHUNK, 0);
+                    v
+                }
+                _ => vec![0u8; CHUNK],
+            };
+            let n = match read_full(&mut f, &mut buf) {
+                Ok(n) => n,
+                Err(e) => {
+                    *read_err.lock() = Some(format!("read {}: {e}", src.display()));
+                    break;
+                }
+            };
+            if n == 0 {
+                break;
+            }
+            buf.truncate(n);
+            let a = Arc::new(buf);
+            let _ = htx.send(a.clone());
+            let mut alive = 0;
+            for tx in txs.iter_mut() {
+                if let Some(t) = tx {
+                    if t.send(a.clone()).is_err() {
+                        *tx = None;
+                    } else {
+                        alive += 1;
+                    }
+                }
+            }
+            sh.copied.fetch_add(n as u64, Relaxed);
+            inflight.push_back(a);
+            if inflight.len() > QUEUE_DEPTH * 2 + 2 {
+                inflight.pop_front();
+            }
+            if alive == 0 {
+                break;
+            }
+            if n < CHUNK {
+                break;
+            }
+        }
+        drop(htx);
+        drop(txs);
+        let hash = hasher.join().unwrap_or_default();
+        let results: Vec<Result<(), String>> = writers.into_iter().map(|w| w.join().unwrap_or_else(|_| Err("writer panicked".into()))).collect();
+        (hash, results)
+    });
+    if let Some(e) = read_err.into_inner() {
+        for t in targets {
+            let _ = std::fs::remove_file(t);
+        }
+        return Err(e);
+    }
+    Ok((hash, results))
+}
+
+fn hash_file(sh: &Shared, p: &Path, alg: &str) -> io::Result<String> {
+    let mut f = open_read(p)?;
+    let mut h = Hasher::new(alg);
+    let mut buf = vec![0u8; CHUNK];
+    loop {
+        if sh.cancel.load(Relaxed) {
+            return Err(io::Error::other("cancelled"));
+        }
+        let n = read_full(&mut f, &mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+        sh.verified.fetch_add(n as u64, Relaxed);
+        if n < CHUNK {
+            break;
+        }
+    }
+    Ok(h.hex())
+}
+
+// ------------------------------------------------------------------ job orchestration
+
+struct FileState {
+    pending: AtomicUsize,
+    hash: Mutex<String>,
+    errors: Mutex<Vec<String>>,
+    dests: Mutex<Vec<String>>,
+    skipped_all: AtomicBool,
+}
+
+struct VerifyTask {
+    index: usize,
+    part: PathBuf,
+    fin: PathBuf,
+    expected: String,
+    size: u64,
+    mtime: std::time::SystemTime,
+}
+
+#[derive(Clone)]
+struct ReportRow {
+    dest_root: usize,
+    path: PathBuf,
+    size: u64,
+    mtime: i64,
+    hash: String,
+    status: String,
+}
+
+pub fn start(app: Emit, req: IngestRequest) -> Result<(), String> {
+    if req.files.is_empty() {
+        return Err("Nothing selected".into());
+    }
+    if req.destinations.is_empty() {
+        return Err("Add a destination first".into());
+    }
+    // Free space check
+    let mut total: u64 = 0;
+    let mut sizes = Vec::with_capacity(req.files.len());
+    for f in &req.files {
+        let s = std::fs::metadata(&f.src).map(|m| m.len()).unwrap_or(0);
+        sizes.push(s);
+        total += s;
+    }
+    for d in &req.destinations {
+        let p = Path::new(d);
+        if !p.is_dir() {
+            return Err(format!("Destination not available: {d}"));
+        }
+        if let Ok(free) = fs4::available_space(p) {
+            if free < total {
+                return Err(format!(
+                    "Not enough space on {d}: need {}, {} free",
+                    crate::human(total),
+                    crate::human(free)
+                ));
+            }
+        }
+    }
+
+    let sh = Arc::new(Shared {
+        cancel: AtomicBool::new(false),
+        pause: AtomicBool::new(false),
+        copied: AtomicU64::new(0),
+        verified: AtomicU64::new(0),
+        files_done: AtomicUsize::new(0),
+        failed: AtomicUsize::new(0),
+        skipped: AtomicUsize::new(0),
+        current: Mutex::new(Vec::new()),
+        made_dirs: Mutex::new(HashSet::new()),
+    });
+    jobs().lock().insert(req.job_id.clone(), sh.clone());
+    std::thread::Builder::new()
+        .name(format!("ingest-{}", req.job_id))
+        .spawn(move || run(app, req, sh, sizes, total))
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn run(app: Emit, req: IngestRequest, sh: Arc<Shared>, sizes: Vec<u64>, total: u64) {
+    let t0 = Instant::now();
+    let n = req.files.len();
+    let ndest = req.destinations.len();
+    let hash_verify = req.verify == "hash";
+    let verify_total = if hash_verify { total * ndest as u64 } else { 0 };
+    let states: Arc<Vec<FileState>> = Arc::new(
+        (0..n)
+            .map(|_| FileState {
+                pending: AtomicUsize::new(ndest),
+                hash: Mutex::new(String::new()),
+                errors: Mutex::new(vec![]),
+                dests: Mutex::new(vec![]),
+                skipped_all: AtomicBool::new(true),
+            })
+            .collect(),
+    );
+    let report: Arc<Mutex<Vec<ReportRow>>> = Arc::new(Mutex::new(Vec::new()));
+    let history_rows: Arc<Mutex<Vec<(String, u64, i64, String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let req = Arc::new(req);
+
+    // --- progress ticker
+    let ticker_stop = Arc::new(AtomicBool::new(false));
+    let ticker = {
+        let (app, sh, stop, job) = (app.clone(), sh.clone(), ticker_stop.clone(), req.job_id.clone());
+        std::thread::spawn(move || {
+            let mut last = (Instant::now(), 0u64);
+            let mut speed = 0f64;
+            loop {
+                let stopped = stop.load(Relaxed);
+                let c = sh.copied.load(Relaxed);
+                let v = sh.verified.load(Relaxed);
+                let dt = last.0.elapsed().as_secs_f64();
+                if dt > 0.0 {
+                    let inst = (c - last.1) as f64 / dt;
+                    speed = if speed == 0.0 { inst } else { speed * 0.7 + inst * 0.3 };
+                }
+                last = (Instant::now(), c);
+                let remain = total.saturating_sub(c) as f64 + verify_total.saturating_sub(v) as f64 / ndest.max(1) as f64;
+                send(&app, "ingest-progress",
+                    Progress {
+                        job_id: job.clone(),
+                        copied: c,
+                        verified: v,
+                        total,
+                        verify_total,
+                        files_done: sh.files_done.load(Relaxed),
+                        files_total: n,
+                        failed: sh.failed.load(Relaxed),
+                        skipped: sh.skipped.load(Relaxed),
+                        speed,
+                        eta: if speed > 1.0 { remain / speed } else { 0.0 },
+                        current: sh.current.lock().clone(),
+                        paused: sh.pause.load(Relaxed),
+                    },
+                );
+                if stopped {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        })
+    };
+
+    // --- completion handling shared by copy + verify stages
+    let finish_dest = {
+        let (app, sh, states, req, hist) = (app.clone(), sh.clone(), states.clone(), req.clone(), history_rows.clone());
+        Arc::new(move |index: usize, result: Result<Option<String>, String>| {
+            let st = &states[index];
+            match result {
+                Ok(Some(dest)) => {
+                    st.skipped_all.store(false, Relaxed);
+                    st.dests.lock().push(dest);
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    st.skipped_all.store(false, Relaxed);
+                    st.errors.lock().push(e);
+                }
+            }
+            if st.pending.fetch_sub(1, AcqRel) == 1 {
+                let errors = st.errors.lock().clone();
+                let hash = st.hash.lock().clone();
+                let status = if !errors.is_empty() {
+                    sh.failed.fetch_add(1, Relaxed);
+                    "failed"
+                } else if st.skipped_all.load(Relaxed) {
+                    sh.skipped.fetch_add(1, Relaxed);
+                    "skipped"
+                } else {
+                    "done"
+                };
+                sh.files_done.fetch_add(1, Relaxed);
+                let f = &req.files[index];
+                if status != "failed" && f.record {
+                    if let Ok(md) = std::fs::metadata(&f.src) {
+                        let mt = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
+                        let name = Path::new(&f.src).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                        hist.lock().push((name, md.len(), mt, hash.clone(), req.destinations.join(" | ")));
+                    }
+                }
+                send(&app, "ingest-file",
+                    FileEvent {
+                        job_id: req.job_id.clone(),
+                        index,
+                        src: f.src.clone(),
+                        status: status.into(),
+                        hash,
+                        error: errors.first().cloned(),
+                        dests: st.dests.lock().clone(),
+                    },
+                );
+            }
+        })
+    };
+
+    // --- verifiers (one per destination so they never contend on one disk)
+    let mut vtx = Vec::new();
+    let mut vthreads = Vec::new();
+    for di in 0..ndest {
+        let (tx, rx) = crossbeam_channel::unbounded::<VerifyTask>();
+        vtx.push(tx);
+        let (sh, req, fin, rep) = (sh.clone(), req.clone(), finish_dest.clone(), report.clone());
+        vthreads.push(std::thread::spawn(move || {
+            for t in rx {
+                let r = if sh.cancel.load(Relaxed) {
+                    let _ = std::fs::remove_file(&t.part);
+                    Err("cancelled".to_string())
+                } else {
+                    match hash_file(&sh, &t.part, &req.hash) {
+                        Ok(h) if h == t.expected => commit(&t.part, &t.fin, t.mtime),
+                        Ok(h) => {
+                            let _ = std::fs::remove_file(&t.part);
+                            Err(format!("VERIFY FAILED {}: source {} ≠ copy {}", t.fin.display(), t.expected, h))
+                        }
+                        Err(e) => {
+                            let _ = std::fs::remove_file(&t.part);
+                            Err(format!("verify {}: {e}", t.fin.display()))
+                        }
+                    }
+                };
+                rep.lock().push(ReportRow {
+                    dest_root: di,
+                    path: t.fin.clone(),
+                    size: t.size,
+                    mtime: secs(t.mtime),
+                    hash: t.expected.clone(),
+                    status: if r.is_ok() { "verified".into() } else { "failed".into() },
+                });
+                fin(t.index, r.map(|_| Some(t.fin.to_string_lossy().to_string())));
+            }
+        }));
+    }
+
+    // --- copy workers
+    let queue: Arc<Mutex<VecDeque<usize>>> = Arc::new(Mutex::new((0..n).collect()));
+    let workers = req.parallel.clamp(1, 16);
+    let mut wthreads = Vec::new();
+    for _ in 0..workers {
+        let (sh, req, queue, states, fin, vtx, rep, sizes) = (sh.clone(), req.clone(), queue.clone(), states.clone(), finish_dest.clone(), vtx.clone(), report.clone(), sizes.clone());
+        wthreads.push(std::thread::spawn(move || loop {
+            let Some(i) = queue.lock().pop_front() else { break };
+            let f = &req.files[i];
+            let src = Path::new(&f.src);
+            let name = src.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            if sh.cancel.load(Relaxed) {
+                for _ in 0..req.destinations.len() {
+                    fin(i, Err("cancelled".into()));
+                }
+                continue;
+            }
+            sh.current.lock().push(name.clone());
+            let smd = std::fs::metadata(src);
+            let (ssize, smtime) = match &smd {
+                Ok(m) => (m.len(), m.modified().unwrap_or(std::time::UNIX_EPOCH)),
+                Err(_) => (sizes[i], std::time::UNIX_EPOCH),
+            };
+
+            // Resolve each destination: skip identical existing files, avoid clobbering others.
+            let mut active: Vec<(usize, PathBuf, PathBuf)> = Vec::new();
+            for (di, root) in req.destinations.iter().enumerate() {
+                let mut fin_path = join_rel(root, &f.rel);
+                if let Ok(m) = std::fs::metadata(&fin_path) {
+                    let same = m.len() == ssize && (secs(m.modified().unwrap_or(std::time::UNIX_EPOCH)) - secs(smtime)).abs() <= 2;
+                    if same && req.skip_existing {
+                        sh.copied.fetch_add(0, Relaxed);
+                        fin(i, Ok(None));
+                        continue;
+                    }
+                    fin_path = unique(&fin_path);
+                }
+                if let Some(parent) = fin_path.parent() {
+                    if let Err(e) = ensure_dir(&sh, parent) {
+                        fin(i, Err(format!("mkdir {}: {e}", parent.display())));
+                        continue;
+                    }
+                }
+                let part = part_path(&fin_path);
+                active.push((di, fin_path, part));
+            }
+            if active.is_empty() {
+                sh.copied.fetch_add(ssize, Relaxed);
+                if req.verify == "hash" {
+                    sh.verified.fetch_add(ssize * req.destinations.len() as u64, Relaxed);
+                }
+                sh.current.lock().retain(|x| x != &name);
+                continue;
+            }
+            if active.len() < req.destinations.len() && req.verify == "hash" {
+                sh.verified.fetch_add(ssize * (req.destinations.len() - active.len()) as u64, Relaxed);
+            }
+
+            // Copy with retries (network shares drop out; cards hiccup).
+            let mut attempt = 0;
+            let mut remaining = active;
+            loop {
+                attempt += 1;
+                let copied_before = sh.copied.load(Relaxed);
+                let parts: Vec<PathBuf> = remaining.iter().map(|a| a.2.clone()).collect();
+                match copy_fanout(&sh, src, &parts, &req.hash) {
+                    Ok((hash, results)) => {
+                        *states[i].hash.lock() = hash.clone();
+                        let mut failed = Vec::new();
+                        for ((di, fin_path, part), r) in remaining.into_iter().zip(results) {
+                            match r {
+                                Ok(()) => {
+                                    if req.verify == "hash" {
+                                        let _ = vtx[di].send(VerifyTask { index: i, part, fin: fin_path, expected: hash.clone(), size: ssize, mtime: smtime });
+                                    } else {
+                                        let r = if req.verify == "size" {
+                                            match std::fs::metadata(&part) {
+                                                Ok(m) if m.len() == ssize => commit(&part, &fin_path, smtime),
+                                                Ok(m) => Err(format!("size mismatch {}: {} ≠ {}", fin_path.display(), m.len(), ssize)),
+                                                Err(e) => Err(e.to_string()),
+                                            }
+                                        } else {
+                                            commit(&part, &fin_path, smtime)
+                                        };
+                                        rep.lock().push(ReportRow { dest_root: di, path: fin_path.clone(), size: ssize, mtime: secs(smtime), hash: hash.clone(), status: if r.is_ok() { "copied".into() } else { "failed".into() } });
+                                        fin(i, r.map(|_| Some(fin_path.to_string_lossy().to_string())));
+                                    }
+                                }
+                                Err(e) => {
+                                    let _ = std::fs::remove_file(&part);
+                                    failed.push((di, fin_path, part, e));
+                                }
+                            }
+                        }
+                        if failed.is_empty() {
+                            break;
+                        }
+                        if attempt >= RETRIES || sh.cancel.load(Relaxed) {
+                            for (_, _, _, e) in failed {
+                                fin(i, Err(e));
+                            }
+                            break;
+                        }
+                        // re-read source for the failed destinations only; don't double count
+                        sh.copied.fetch_sub(sh.copied.load(Relaxed).saturating_sub(copied_before).min(ssize), Relaxed);
+                        std::thread::sleep(Duration::from_secs(attempt as u64 * 2));
+                        remaining = failed.into_iter().map(|(a, b, c, _)| (a, b, c)).collect();
+                    }
+                    Err(e) => {
+                        let undo = sh.copied.load(Relaxed).saturating_sub(copied_before);
+                        sh.copied.fetch_sub(undo, Relaxed);
+                        if attempt >= RETRIES || sh.cancel.load(Relaxed) || e == "cancelled" {
+                            for _ in &remaining {
+                                fin(i, Err(e.clone()));
+                            }
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_secs(attempt as u64 * 2));
+                    }
+                }
+            }
+            sh.current.lock().retain(|x| x != &name);
+        }));
+    }
+    for w in wthreads {
+        let _ = w.join();
+    }
+    drop(vtx);
+    for v in vthreads {
+        let _ = v.join();
+    }
+
+    // --- history + reports
+    history::get().record(&history_rows.lock());
+    let cancelled = sh.cancel.load(Relaxed);
+    let mut reports = Vec::new();
+    // The "Write MHL + CSV report" switch controls both files.
+    if !cancelled && req.mhl {
+        let rows = report.lock().clone();
+        for (di, root) in req.destinations.iter().enumerate() {
+            let dir = join_rel(root, &req.report_rel);
+            let mine: Vec<&ReportRow> = rows.iter().filter(|r| r.dest_root == di).collect();
+            if mine.is_empty() {
+                continue;
+            }
+            if let Ok(p) = write_reports(&dir, &req, &mine, t0) {
+                reports.extend(p);
+            }
+        }
+    }
+
+    ticker_stop.store(true, Relaxed);
+    let _ = ticker.join();
+    let errors: Vec<String> = states.iter().flat_map(|s| s.errors.lock().clone()).filter(|e| e != "cancelled").take(50).collect();
+    let failed = sh.failed.load(Relaxed);
+    let skipped = sh.skipped.load(Relaxed);
+    send(&app, "ingest-done",
+        DoneEvent {
+            job_id: req.job_id.clone(),
+            ok: sh.files_done.load(Relaxed) - failed - skipped,
+            skipped,
+            failed,
+            bytes: sh.copied.load(Relaxed),
+            seconds: t0.elapsed().as_secs_f64(),
+            cancelled,
+            reports,
+            errors,
+        },
+    );
+    jobs().lock().remove(&req.job_id);
+}
+
+fn secs(t: std::time::SystemTime) -> i64 {
+    t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+fn commit(part: &Path, fin: &Path, mtime: std::time::SystemTime) -> Result<(), String> {
+    if let Ok(f) = OpenOptions::new().write(true).open(part) {
+        let _ = f.set_times(std::fs::FileTimes::new().set_modified(mtime).set_accessed(mtime));
+    }
+    std::fs::rename(part, fin).map_err(|e| {
+        let _ = std::fs::remove_file(part);
+        format!("rename {}: {e}", fin.display())
+    })
+}
+
+fn unique(p: &Path) -> PathBuf {
+    let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let ext = p.extension().map(|s| format!(".{}", s.to_string_lossy())).unwrap_or_default();
+    for k in 1..10_000 {
+        let c = p.with_file_name(format!("{stem}_{k}{ext}"));
+        if !c.exists() {
+            return c;
+        }
+    }
+    p.to_path_buf()
+}
+
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+fn write_reports(dir: &Path, req: &IngestRequest, rows: &[&ReportRow], t0: Instant) -> io::Result<Vec<String>> {
+    std::fs::create_dir_all(dir)?;
+    let stamp = chrono::Utc::now();
+    let base = format!("{}_{}", sanitize(&req.label).replace(' ', "_"), chrono::Local::now().format("%Y%m%d_%H%M%S"));
+    let mut out = Vec::new();
+
+    // CSV
+    let mut csv = String::from("status,file,size,modified,hash_algorithm,hash\n");
+    for r in rows {
+        let rel = r.path.strip_prefix(dir).unwrap_or(&r.path).to_string_lossy().replace('\\', "/");
+        csv.push_str(&format!("{},\"{}\",{},{},{},{}\n", r.status, rel.replace('"', "\"\""), r.size, r.mtime, req.hash, r.hash));
+    }
+    let p = dir.join(format!("{base}.csv"));
+    std::fs::write(&p, csv)?;
+    out.push(p.to_string_lossy().to_string());
+
+    // MHL v1.1 (understood by Silverstack, ShotPut, Hedge, YoYotta, mhl-tool). The format only
+    // defines MD5, SHA-1 and xxHash, so XXH3 runs get the CSV alone rather than an MHL that
+    // other tools would reject.
+    let tag = match req.hash.as_str() {
+        "md5" => Some("md5"),
+        "sha1" => Some("sha1"),
+        "xxh64" => Some("xxhash64be"),
+        _ => None,
+    };
+    if let Some(tag) = tag {
+        let host = sysinfo::System::host_name().unwrap_or_default();
+        let user = std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_default();
+        let mut x = String::new();
+        x.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<hashlist version=\"1.1\">\n  <creatorinfo>\n");
+        x.push_str(&format!("    <username>{}</username>\n    <hostname>{}</hostname>\n", xml_escape(&user), xml_escape(&host)));
+        x.push_str(&format!("    <tool>Ingestr {}</tool>\n", env!("CARGO_PKG_VERSION")));
+        let start = stamp - chrono::Duration::milliseconds(t0.elapsed().as_millis() as i64);
+        x.push_str(&format!("    <startdate>{}</startdate>\n    <finishdate>{}</finishdate>\n", start.format("%Y-%m-%dT%H:%M:%SZ"), stamp.format("%Y-%m-%dT%H:%M:%SZ")));
+        x.push_str("  </creatorinfo>\n");
+        for r in rows.iter().filter(|r| r.status != "failed" && !r.hash.is_empty()) {
+            let rel = r.path.strip_prefix(dir).unwrap_or(&r.path).to_string_lossy().replace('\\', "/");
+            let md = chrono::DateTime::from_timestamp(r.mtime, 0).map(|d| d.format("%Y-%m-%dT%H:%M:%SZ").to_string()).unwrap_or_default();
+            x.push_str(&format!(
+                "  <hash>\n    <file>{}</file>\n    <size>{}</size>\n    <lastmodificationdate>{}</lastmodificationdate>\n    <{tag}>{}</{tag}>\n    <hashdate>{}</hashdate>\n  </hash>\n",
+                xml_escape(&rel), r.size, md, r.hash, stamp.format("%Y-%m-%dT%H:%M:%SZ")
+            ));
+        }
+        x.push_str("</hashlist>\n");
+        let p = dir.join(format!("{base}.mhl"));
+        std::fs::write(&p, x)?;
+        out.push(p.to_string_lossy().to_string());
+    }
+    Ok(out)
+}

@@ -1,0 +1,281 @@
+<script lang="ts">
+  import Icon from "./Icon.svelte";
+  import { api } from "./api";
+  import { DATE_FORMATS, display } from "./display.svelte";
+  import { bytes, dateTime } from "./format";
+  import { settings, toast, ui } from "./store.svelte";
+
+  type Tab = "general" | "cards" | "tools";
+  let tab = $state<Tab>("general");
+  const TABS: { k: Tab; label: string; icon: string }[] = [
+    { k: "general", label: "General", icon: "gear" },
+    { k: "cards", label: "Cards & automation", icon: "card" },
+    { k: "tools", label: "Tools & data", icon: "shield" },
+  ];
+
+  // A fixed sample moment so the preview is easy to read in every format.
+  const sample = new Date(2026, 11, 31, 14, 5).getTime();
+
+  function close() {
+    ui.showSettings = false;
+  }
+
+  async function clearHistory() {
+    if (!confirm("Forget which files have been ingested? Every file will show as new again.")) return;
+    await api.clearHistory();
+    toast("Ingest history cleared", "ok");
+  }
+
+  function onKey(e: KeyboardEvent) {
+    if (e.key === "Escape") {
+      e.stopPropagation();
+      close();
+    }
+  }
+</script>
+
+<svelte:window onkeydown={onKey} />
+
+<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+<div class="scrim" onclick={close}>
+  <div class="modal" onclick={(e) => e.stopPropagation()} role="dialog" tabindex="-1" aria-modal="true" aria-label="Settings">
+    <nav>
+      <h2>Settings</h2>
+      {#each TABS as t (t.k)}
+        <button class:on={tab === t.k} onclick={() => (tab = t.k)}><Icon name={t.icon} size={14} /> {t.label}</button>
+      {/each}
+    </nav>
+
+    <div class="body">
+      {#if tab === "general"}
+        <section>
+          <h3>Date & time</h3>
+          <div class="field two">
+            <label>
+              Date format
+              <select bind:value={display.date}>
+                {#each DATE_FORMATS as f (f.value)}<option value={f.value}>{f.label}</option>{/each}
+              </select>
+            </label>
+            <label>
+              Time format
+              <select bind:value={display.time}>
+                <option value="24">24-hour (14:05)</option>
+                <option value="12">12-hour (2:05 PM)</option>
+              </select>
+            </label>
+          </div>
+          <p class="example">Example: <b>{dateTime(sample)}</b></p>
+          <p class="note">Affects how dates are shown in the app. The {"{date}"} and {"{shootdate}"} tokens in folder and file names always use yyyy-mm-dd so folders sort in date order.</p>
+        </section>
+        <section>
+          <h3>Sizes</h3>
+          <div class="seg full">
+            <button class:on={display.units === "si"} onclick={() => (display.units = "si")}>Decimal (GB)</button>
+            <button class:on={display.units === "iec"} onclick={() => (display.units = "iec")}>Binary (GiB)</button>
+          </div>
+          <p class="note">A 64 GB card shows as {bytes(64e9)}. Decimal matches what card makers and macOS Finder show.</p>
+        </section>
+        <section>
+          <h3>Notifications</h3>
+          <label class="toggle">
+            <button class="switch" class:on={settings.notifyOnFinish} onclick={() => (settings.notifyOnFinish = !settings.notifyOnFinish)} aria-label="Notify"></button>
+            <span>Notify me when an ingest finishes or fails</span>
+          </label>
+        </section>
+      {:else if tab === "cards"}
+        <section>
+          <h3>When a card is inserted</h3>
+          <label class="toggle">
+            <button class="switch" class:on={settings.autoOpenCards} onclick={() => (settings.autoOpenCards = !settings.autoOpenCards)} aria-label="Open"></button>
+            <span>Open the card automatically</span>
+          </label>
+          <label class="toggle">
+            <button class="switch" class:on={settings.selectNewOnOpen} onclick={() => (settings.selectNewOnOpen = !settings.selectNewOnOpen)} aria-label="Select new"></button>
+            <span>Pre-select files that have not been ingested before</span>
+          </label>
+          <label class="toggle">
+            <button class="switch" class:on={settings.autoIngest} onclick={() => (settings.autoIngest = !settings.autoIngest)} aria-label="Auto"></button>
+            <span><b>Auto-ingest</b> new files to the enabled destinations</span>
+          </label>
+          <label class="toggle">
+            <button class="switch" class:on={settings.autoEject} onclick={() => (settings.autoEject = !settings.autoEject)} aria-label="Eject"></button>
+            <span>Eject the card after a successful ingest</span>
+          </label>
+          <p class="note">These apply to recognised camera cards. Other drives and folders are browsed folder by folder and never ingested automatically.</p>
+        </section>
+      {:else}
+        <section>
+          <h3>Helper tools</h3>
+          <div class="kv">
+            <span>ffmpeg</span>
+            <span class={ui.tools.ffmpeg ? "ok" : "bad"}>{ui.tools.ffmpeg ?? "not found: video thumbnails and MXF/MTS playback are limited"}</span>
+          </div>
+          <div class="kv">
+            <span>ffprobe</span>
+            <span class={ui.tools.ffprobe ? "ok" : "bad"}>{ui.tools.ffprobe ?? "not found"}</span>
+          </div>
+          <div class="kv"><span>Platform</span><span>{ui.tools.platform}</span></div>
+          <p class="note">Install ffmpeg with Homebrew (<code>brew install ffmpeg</code>) or point to it with the INGESTR_FFMPEG / INGESTR_FFPROBE environment variables.</p>
+        </section>
+        <section>
+          <h3>Ingest history</h3>
+          <p class="note">Ingestr remembers every file it has copied (name, size and date) so they can be marked as already ingested next time.</p>
+          <button class="btn" onclick={clearHistory}><Icon name="trash" size={13} /> Clear ingest history</button>
+        </section>
+      {/if}
+    </div>
+
+    <footer>
+      <button class="btn primary" onclick={close}>Done</button>
+    </footer>
+  </div>
+</div>
+
+<style>
+  .scrim {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.5);
+    display: grid;
+    place-items: center;
+    z-index: 90;
+  }
+  .modal {
+    width: 680px;
+    max-width: calc(100vw - 40px);
+    height: 460px;
+    max-height: calc(100vh - 40px);
+    display: grid;
+    grid-template-columns: 190px 1fr;
+    grid-template-rows: 1fr auto;
+    background: var(--panel);
+    border: 1px solid var(--line-2);
+    border-radius: 12px;
+    box-shadow: 0 30px 80px rgba(0, 0, 0, 0.6);
+    overflow: hidden;
+  }
+  nav {
+    grid-row: 1 / 3;
+    background: var(--bg);
+    border-right: 1px solid var(--line);
+    padding: 18px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  nav h2 {
+    margin: 0 8px 12px;
+    font-size: 16px;
+  }
+  nav button {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    text-align: left;
+    padding: 7px 8px;
+    border-radius: 6px;
+    color: var(--text-2);
+    font-size: 12.5px;
+  }
+  nav button:hover {
+    background: var(--panel-2);
+  }
+  nav button.on {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  .body {
+    overflow-y: auto;
+    padding: 18px 22px 8px;
+  }
+  section + section {
+    margin-top: 18px;
+    padding-top: 14px;
+    border-top: 1px solid var(--line);
+  }
+  h3 {
+    margin: 0 0 10px;
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+  }
+  .field.two {
+    display: flex;
+    gap: 10px;
+  }
+  .field.two label {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 11.5px;
+    color: var(--text-2);
+  }
+  .seg.full {
+    display: flex;
+  }
+  .seg.full button {
+    flex: 1;
+  }
+  .toggle {
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+    margin: 9px 0;
+    color: var(--text-2);
+    font-size: 12.5px;
+  }
+  .toggle .switch {
+    margin-top: 1px;
+    flex: none;
+  }
+  .toggle b {
+    color: var(--text);
+    font-weight: 600;
+  }
+  .example {
+    margin: 10px 0 4px;
+    font-size: 12px;
+    color: var(--text-2);
+  }
+  .example b {
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .note {
+    font-size: 11.5px;
+    color: var(--muted);
+    line-height: 1.45;
+    margin: 8px 0;
+  }
+  .note code {
+    font-size: 11px;
+    color: var(--text-2);
+  }
+  .kv {
+    display: grid;
+    grid-template-columns: 80px 1fr;
+    gap: 10px;
+    font-size: 12px;
+    padding: 6px 0;
+    border-top: 1px solid var(--line);
+  }
+  .kv span:last-child {
+    word-break: break-all;
+    user-select: text;
+  }
+  .ok {
+    color: var(--ok);
+  }
+  .bad {
+    color: var(--err);
+  }
+  footer {
+    display: flex;
+    justify-content: flex-end;
+    padding: 12px 22px 16px;
+    border-top: 1px solid var(--line);
+  }
+</style>

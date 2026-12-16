@@ -1,0 +1,43 @@
+[package]
+name = "ingestr"
+version = "0.1.0"
+description = "Fast, verified camera media ingest"
+edition = "2021"
+
+[lib]
+name = "ingestr_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+anyhow = "1.0.105"
+chrono = "0.4.46"
+crossbeam-channel = "0.5.17"
+fs4 = "1.1.1"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "tiff", "webp", "gif", "bmp"] }
+jpeg-decoder = "0.3.2"
+libc = "0.2.191"
+md-5 = "0.11.0"
+parking_lot = "0.13.0"
+percent-encoding = "2.3.2"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha1 = "0.11.0"
+sysinfo = "0.40.5"
+tauri = { version = "2.13.1", features = ["protocol-asset"] }
+tauri-plugin-dialog = "2.9.0"
+tauri-plugin-notification = "2.8.1"
+walkdir = "3.1.1"
+xxhash-rust = { version = "0.8.21", features = ["xxh3", "xxh64"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "unwind"
+strip = true
+
+[profile.dev.package."*"]
+opt-level = 2

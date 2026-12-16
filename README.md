@@ -1,0 +1,125 @@
+# Ingestr
+
+Fast, verified camera-media ingest for macOS, Windows and Linux. Insert a card and
+it opens by itself with the new files already selected. One click (or none, with
+auto-ingest) copies them to one or more destinations, local or network, with every
+copy checksum-verified before it gets its final name.
+
+Built with **Tauri 2** (Rust core, native webview UI in Svelte 5). The app bundle is
+about 8 MB.
+
+## Layout
+
+| Left | Center | Right |
+|---|---|---|
+| Cards & devices (auto-detected, with camera brand/format), network shares, folders, folder tree with media counts | Virtualized thumbnail grid / list, filters (photos/video/audio/other, *new only*), search, sort, marquee + keyboard selection, Quick Look viewer | Selection summary, destinations with free space, naming templates with live example, verification, automation, the Ingest button |
+
+Keyboard: `Space` preview · `←→↑↓` move (`⇧` extends) · `N` select new · `⌘A` all ·
+`⌘↩` ingest · `1–5` filters · `+/−` thumbnail size · viewer: `S` select, `Z` 100 %,
+`J K L` shuttle, `, .` frame step.
+
+## Speed
+
+Measured on an M-series MacBook SSD with a 3.2 GB file:
+
+| | time | throughput |
+|---|---|---|
+| `cp` | 1.35 s | 2.4 GB/s |
+| Ingestr, no verify | 1.01 s | **3.2 GB/s** |
+| Ingestr, full xxHash64 verify (uncached re-read) | 1.52 s | 2.1 GB/s |
+| Ingestr, 2 destinations + verify | 2.03 s | 1.6 GB/s source (3.2 GB/s written) |
+
+How:
+
+- **Read once, write many.** The source is read once; hashing and every destination
+  writer run on their own threads, fed through bounded queues of recycled 8 MiB
+  buffers. Throughput is set by the slowest device, not the sum of all of them.
+- **Verification overlaps copying.** Each destination has its own verifier, so file N
+  is verified while file N+1 copies.
+- **Verification that means something.** Copies are `fsync`ed, then re-read with
+  `F_NOCACHE` (macOS) or after `POSIX_FADV_DONTNEED` (Linux), so the check reads the
+  disk or file server, not RAM.
+- **Atomic placement.** Files are written as `.name.ingestrpart` and renamed only after
+  they verify. A destination never holds a partial or corrupt file under a real name.
+- **Small files** skip the pipeline entirely (one read, one write), and several files
+  are copied in parallel, which hides network latency.
+- **Previews never demosaic.** RAW thumbnails come from the JPEG previews the camera
+  already embedded (TIFF IFDs, CR3 boxes, RAF header, or a marker scan), decoded with
+  DCT-domain downscaling. A Sony ARW takes about 5 ms. Thumbnails are produced
+  newest-request-first, so what you are looking at renders first, and are cached on
+  disk so a re-inserted card is instant.
+
+## Safety & automation
+
+- Checksums: xxHash64 (default, MHL-standard), XXH3, MD5, SHA-1. An MHL v1.1 and a CSV
+  report are written next to the ingested media.
+- An ingest history (name + size + mtime) marks files as *ingested before* on any card,
+  any day. *Select new* only picks what is missing.
+- Existing identical files are skipped; different files with the same name are never
+  overwritten (`_1` suffix).
+- Free space, read-only and disconnected destinations are checked before starting.
+- Network failures are retried with backoff (3 attempts). One failing destination
+  never stops the others.
+- Automation: open cards on insert, pre-select new files, **auto-ingest** on insert,
+  eject after success, plus a system notification when done.
+
+## Network storage
+
+Any mounted share works as a destination (SMB, NFS, AFP, SSHFS, rclone mounts, Windows
+UNC paths). *Connect server* mounts `smb://host/share` with the OS keychain. Mounted
+shares appear under **Network** in the sidebar, with a one-click "use as destination".
+Data flows card → this computer → share, pipelined with parallel files to keep the
+link busy.
+
+## Format support
+
+| | Preview | Metadata |
+|---|---|---|
+| RAW: CR2, CR3, CRW, NEF, NRW, ARW, SR2, SRF, DNG, RAF, ORF, RW2, PEF, SRW, IIQ, 3FR, FFF, ERF, MEF, MOS, MRW, X3F, RWL, GPR, KDC, DCR… | Embedded JPEG (full size where the camera stores one) | Camera, lens, exposure, ISO, date |
+| JPEG, HEIC/HIF, PNG, TIFF, WebP, AVIF | Native / decoded | EXIF |
+| MP4, MOV, M4V (H.264, HEVC, ProRes) | Direct playback | Codec, resolution, fps, duration, timecode |
+| MXF, MTS/M2TS, AVI, MKV, MPG, LRV, INSV, 360, CRM… | Proxy made on the fly (lossless remux for H.264/HEVC; hardware transcode otherwise) | via ffprobe |
+| WAV/BWF/RF64, MP3, AAC/M4A, AIFF, FLAC, CAF | Player + waveform | Sample rate, bit depth, channels, iXML scene/take/tape, bext note |
+
+Sidecars (XMP, THM, Sony XML/THMNL, GoPro LRV, SRT…) are attached to their media file
+and travel with it. RAW+JPEG pairs are flagged.
+
+**ffmpeg** is optional but recommended: it is used for video thumbnails without a
+camera sidecar, MXF/MTS playback and compressed-audio waveforms. The app finds it next
+to its executable, on `PATH`, in Homebrew locations, or via `INGESTR_FFMPEG`. For
+distribution, put `ffmpeg`/`ffprobe` in the bundle (Tauri `externalBin`). BRAW and R3D
+are ingested and verified normally, but previewing them needs the vendors' SDKs
+(on macOS, QuickLook plugins are used when installed).
+
+## Develop
+
+```bash
+brew install rust ffmpeg     # or rustup; Linux needs the Tauri webkit2gtk deps
+npm install
+npm run tauri dev
+```
+
+Build a release bundle (`.app`/`.dmg`, `.msi`/`.exe`, `.deb`/`.AppImage` on each OS):
+
+```bash
+npm run tauri build
+```
+
+Headless engine harness and benchmark:
+
+```bash
+cd src-tauri
+cargo run --release --example ingestr-tool -- scan /Volumes/CARD
+cargo run --release --example ingestr-tool -- thumbs /Volumes/CARD /tmp/thumbs
+cargo run --release --example ingestr-tool -- ingest /Volumes/CARD /Volumes/NAS/dest /Volumes/Backup --verify hash
+```
+
+## Code map
+
+- `src-tauri/src/ingest.rs`: copy/verify engine, retries, MHL/CSV reports
+- `src-tauri/src/raw.rs`: TIFF/CR3/RAF parsing, embedded-JPEG discovery, EXIF
+- `src-tauri/src/preview.rs`: thumbnail queue and cache, large previews, video proxies, waveform tiles
+- `src-tauri/src/avmeta.rs`: MP4/MOV box parser, WAV/BWF/iXML parser, ffprobe fallback
+- `src-tauri/src/volumes.rs`: mount discovery, camera recognition, eject, server connect
+- `src-tauri/src/scan.rs`: card scan, sidecar attachment, RAW+JPEG pairing, folder tree
+- `src/lib/*.svelte`: UI; `store.svelte.ts` holds state, events and automation; `template.ts` handles destination naming

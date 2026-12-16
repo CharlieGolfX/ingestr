@@ -1,0 +1,86 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import Activity from "./lib/Activity.svelte";
+  import Browser from "./lib/Browser.svelte";
+  import Inspector from "./lib/Inspector.svelte";
+  import Settings from "./lib/Settings.svelte";
+  import Sidebar from "./lib/Sidebar.svelte";
+  import Viewer from "./lib/Viewer.svelte";
+  import { boot, toast, ui } from "./lib/store.svelte";
+
+  onMount(() => {
+    boot().catch((e) => toast(String(e), "error"));
+  });
+
+</script>
+
+<div class="app">
+  <Sidebar />
+  <main class="center">
+    <Browser />
+    <Activity />
+    {#if ui.viewer}<Viewer />{/if}
+  </main>
+  <Inspector />
+</div>
+
+{#if ui.showSettings}<Settings />{/if}
+
+<div class="toasts">
+  {#each ui.toasts as t (t.id)}
+    <div class="toast {t.kind}">{t.text}</div>
+  {/each}
+</div>
+
+<style>
+  .app {
+    display: grid;
+    grid-template-columns: 250px minmax(0, 1fr) 330px;
+    height: 100%;
+  }
+  .center {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+  }
+  .center > :global(.browser) {
+    flex: 1;
+  }
+  .toasts {
+    position: fixed;
+    bottom: 16px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    z-index: 100;
+    pointer-events: none;
+    align-items: center;
+  }
+  .toast {
+    background: #2b2b31;
+    border: 1px solid var(--line-2);
+    padding: 9px 14px;
+    border-radius: 9px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+    max-width: 560px;
+    font-size: 12.5px;
+    animation: up 0.18s ease-out;
+  }
+  .toast.ok {
+    border-color: rgba(60, 207, 110, 0.5);
+  }
+  .toast.error {
+    border-color: rgba(255, 90, 79, 0.6);
+    color: #ffd0cc;
+  }
+  @keyframes up {
+    from {
+      opacity: 0;
+      transform: translateY(8px);
+    }
+  }
+</style>

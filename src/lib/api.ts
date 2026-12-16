@@ -1,0 +1,164 @@
+import { invoke, convertFileSrc } from "@tauri-apps/api/core";
+
+export type Kind = "raw" | "photo" | "video" | "audio" | "sidecar" | "other";
+
+export interface Volume {
+  id: string;
+  name: string;
+  mount: string;
+  total: number;
+  free: number;
+  fs: string;
+  kind: "camera" | "removable" | "network" | "internal";
+  hint: string | null;
+  ejectable: boolean;
+}
+
+export interface FileEntry {
+  path: string;
+  rel: string;
+  name: string;
+  ext: string;
+  size: number;
+  mtime: number;
+  kind: Kind;
+  ingested: boolean;
+  sidecars: string[];
+  sidecar_bytes: number;
+  pair: string | null;
+}
+
+export interface Folder {
+  rel: string;
+  name: string;
+  depth: number;
+  media: number;
+  bytes: number;
+}
+
+export interface ScanResult {
+  root: string;
+  /** folder that was listed, relative to root ("" = root) */
+  rel: string;
+  /** true: the whole tree; false: only the direct contents of rel, folders = its subfolders */
+  recursive: boolean;
+  files: FileEntry[];
+  folders: Folder[];
+  millis: number;
+}
+
+export interface PhotoMeta {
+  make?: string;
+  model?: string;
+  lens?: string;
+  date?: string;
+  iso?: number;
+  exposure?: string;
+  fnumber?: number;
+  focal?: number;
+  width?: number;
+  height?: number;
+  orientation: number;
+}
+
+export interface AvMeta {
+  duration?: number;
+  width?: number;
+  height?: number;
+  fps?: number;
+  codec?: string;
+  audio_codec?: string;
+  sample_rate?: number;
+  channels?: number;
+  bits?: number;
+  scene?: string;
+  take?: string;
+  tape?: string;
+  note?: string;
+  timecode?: string;
+}
+
+export interface PathInfo {
+  exists: boolean;
+  total: number;
+  free: number;
+  fs: string;
+  network: boolean;
+  writable: boolean;
+}
+
+export interface Progress {
+  job_id: string;
+  copied: number;
+  verified: number;
+  total: number;
+  verify_total: number;
+  files_done: number;
+  files_total: number;
+  failed: number;
+  skipped: number;
+  speed: number;
+  eta: number;
+  current: string[];
+  paused: boolean;
+}
+
+export interface FileEvent {
+  job_id: string;
+  index: number;
+  src: string;
+  status: "done" | "skipped" | "failed";
+  hash: string;
+  error: string | null;
+  dests: string[];
+}
+
+export interface DoneEvent {
+  job_id: string;
+  ok: number;
+  skipped: number;
+  failed: number;
+  bytes: number;
+  seconds: number;
+  cancelled: boolean;
+  reports: string[];
+  errors: string[];
+}
+
+export interface IngestRequest {
+  job_id: string;
+  label: string;
+  files: { src: string; rel: string; record: boolean }[];
+  destinations: string[];
+  verify: "none" | "size" | "hash";
+  hash: "xxh64" | "xxh3" | "md5" | "sha1";
+  parallel: number;
+  skip_existing: boolean;
+  mhl: boolean;
+  report_rel: string;
+}
+
+export const api = {
+  listVolumes: () => invoke<Volume[]>("list_volumes"),
+  scan: (path: string, rel = "", recursive = true) => invoke<ScanResult>("scan_path", { path, rel, recursive }),
+  photoMeta: (path: string) => invoke<PhotoMeta>("photo_meta", { path }),
+  avMeta: (path: string) => invoke<AvMeta>("av_meta", { path }),
+  peaks: (path: string, buckets: number) => invoke<number[]>("audio_peaks", { path, buckets }),
+  videoSource: (path: string, forceProxy = false) =>
+    invoke<{ path: string; proxy: boolean }>("video_source", { path, forceProxy }),
+  prefetch: (paths: string[]) => invoke<void>("prefetch_thumbs", { paths }),
+  clearPrefetch: () => invoke<void>("clear_prefetch"),
+  startIngest: (req: IngestRequest) => invoke<void>("start_ingest", { req }),
+  cancelIngest: (jobId: string) => invoke<void>("cancel_ingest", { jobId }),
+  pauseIngest: (jobId: string, paused: boolean) => invoke<void>("pause_ingest", { jobId, paused }),
+  eject: (mount: string) => invoke<void>("eject", { mount }),
+  connectServer: (url: string) => invoke<void>("connect_server", { url }),
+  pathInfo: (path: string) => invoke<PathInfo>("path_info", { path }),
+  reveal: (path: string) => invoke<void>("reveal", { path }),
+  toolStatus: () => invoke<{ ffmpeg: string | null; ffprobe: string | null; platform: string }>("tool_status"),
+  clearHistory: () => invoke<void>("clear_history"),
+};
+
+export const thumbUrl = (path: string) => convertFileSrc(path, "thumb");
+export const previewUrl = (path: string) => convertFileSrc(path, "preview");
+export const fileUrl = (path: string) => convertFileSrc(path);
