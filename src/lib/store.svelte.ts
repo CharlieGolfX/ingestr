@@ -391,7 +391,9 @@ export async function startIngest(opts: { auto?: boolean } = {}): Promise<boolea
       report_rel: p.reportRel,
     });
   } catch (e) {
-    toast(String(e), "error", 8000);
+    toast(String(e), "error", 10000);
+    // Nobody may be watching an auto-ingest, so tell them through a system notification too.
+    if (opts.auto) notify("Auto-ingest did not start", String(e));
     return false;
   }
   ui.jobs.unshift({

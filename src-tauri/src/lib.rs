@@ -328,6 +328,18 @@ pub fn run() {
             tool_status,
             clear_history
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Ingestr");
+        .build(tauri::generate_context!())
+        .expect("error while building Ingestr")
+        .run(|app, event| match event {
+            // ⌘Q, File › Quit, or the last window closing while an ingest runs: ask first.
+            tauri::RunEvent::ExitRequested { api, .. } if menu::should_block_quit() => {
+                api.prevent_exit();
+                menu::confirm_quit(app);
+            }
+            tauri::RunEvent::WindowEvent { event: tauri::WindowEvent::CloseRequested { api, .. }, .. } if menu::should_block_quit() => {
+                api.prevent_close();
+                menu::confirm_quit(app);
+            }
+            _ => {}
+        });
 }

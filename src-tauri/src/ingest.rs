@@ -118,6 +118,71 @@ struct Shared {
     skipped: AtomicUsize,
     current: Mutex<Vec<String>>,
     made_dirs: Mutex<HashSet<PathBuf>>,
+    /// bytes this job will write per destination volume, and the source bytes it reads in
+    /// total; used so a new job also accounts for what running jobs still have to write
+    reserved: Vec<(String, u64)>,
+    total: u64,
+}
+
+impl Shared {
+    /// Bytes this job still has to write to the given volume (estimated from its progress).
+    fn outstanding_on(&self, volume: &str) -> u64 {
+        let left = if self.total == 0 { 0.0 } else { 1.0 - (self.copied.load(Relaxed) as f64 / self.total as f64).min(1.0) };
+        self.reserved.iter().filter(|(v, _)| v == volume).map(|(_, b)| (*b as f64 * left) as u64).sum()
+    }
+}
+
+/// Number of ingests still running (used to warn before quitting).
+pub fn running_jobs() -> usize {
+    jobs().lock().len()
+}
+
+/// Cancel every running ingest (used when the user quits anyway).
+pub fn cancel_all() {
+    for s in jobs().lock().values() {
+        s.cancel.store(true, SeqCst);
+        s.pause.store(false, SeqCst);
+    }
+}
+
+/// Keeps the computer from idle-sleeping while any ingest runs. On macOS this holds a
+/// `caffeinate -i` process (tied to our pid, so it also ends if Ingestr crashes).
+/// Other platforms: not implemented yet.
+fn update_keep_awake() {
+    static AWAKE: OnceLock<Mutex<Option<std::process::Child>>> = OnceLock::new();
+    let mut slot = AWAKE.get_or_init(|| Mutex::new(None)).lock();
+    let busy = running_jobs() > 0;
+    if busy && slot.is_none() {
+        #[cfg(target_os = "macos")]
+        {
+            *slot = std::process::Command::new("/usr/bin/caffeinate")
+                .args(["-i", "-w", &std::process::id().to_string()])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .ok();
+        }
+    } else if !busy {
+        if let Some(mut c) = slot.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+/// Space left free on a destination after an ingest, for reports and the file system itself.
+const HEADROOM: u64 = 250_000_000;
+
+/// Identifies the volume a path lives on, so destinations on the same drive are added up.
+fn volume_key(p: &Path) -> String {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let Ok(m) = std::fs::metadata(p) {
+            return format!("dev:{}", m.dev());
+        }
+    }
+    p.components().next().map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
 }
 
 fn jobs() -> &'static Mutex<HashMap<String, Arc<Shared>>> {
@@ -473,30 +538,18 @@ pub fn start(app: Emit, req: IngestRequest) -> Result<(), String> {
     if req.destinations.is_empty() {
         return Err("Add a destination first".into());
     }
-    // Free space check
+    // Source sizes (and mtimes, to tell which files are already at a destination).
     let mut total: u64 = 0;
     let mut sizes = Vec::with_capacity(req.files.len());
+    let mut mtimes = Vec::with_capacity(req.files.len());
     for f in &req.files {
-        let s = std::fs::metadata(&f.src).map(|m| m.len()).unwrap_or(0);
+        let m = std::fs::metadata(&f.src).ok();
+        let s = m.as_ref().map(|m| m.len()).unwrap_or(0);
         sizes.push(s);
+        mtimes.push(m.and_then(|m| m.modified().ok()).map(secs).unwrap_or(0));
         total += s;
     }
-    for d in &req.destinations {
-        let p = Path::new(d);
-        if !p.is_dir() {
-            return Err(format!("Destination not available: {d}"));
-        }
-        if let Ok(free) = fs4::available_space(p) {
-            if free < total {
-                return Err(format!(
-                    "Not enough space on {d}: need {}, {} free",
-                    crate::human(total),
-                    crate::human(free)
-                ));
-            }
-        }
-    }
-
+    let reserved = check_space(&req, &sizes, &mtimes)?;
     let sh = Arc::new(Shared {
         cancel: AtomicBool::new(false),
         pause: AtomicBool::new(false),
@@ -507,13 +560,76 @@ pub fn start(app: Emit, req: IngestRequest) -> Result<(), String> {
         skipped: AtomicUsize::new(0),
         current: Mutex::new(Vec::new()),
         made_dirs: Mutex::new(HashSet::new()),
+        reserved,
+        total,
     });
-    jobs().lock().insert(req.job_id.clone(), sh.clone());
-    std::thread::Builder::new()
-        .name(format!("ingest-{}", req.job_id))
-        .spawn(move || run(app, req, sh, sizes, total))
-        .map_err(|e| e.to_string())?;
+    let id = req.job_id.clone();
+    jobs().lock().insert(id.clone(), sh.clone());
+    update_keep_awake();
+    if let Err(e) = std::thread::Builder::new().name(format!("ingest-{id}")).spawn(move || run(app, req, sh, sizes, total)) {
+        // Don't leave a job registered that never runs (it would block quitting).
+        jobs().lock().remove(&id);
+        update_keep_awake();
+        return Err(e.to_string());
+    }
     Ok(())
+}
+
+/// Makes sure every destination volume can hold what this ingest will actually write:
+/// files already there are left out when "skip existing" is on, destinations on the same
+/// drive are added up, and what other running ingests still have to write there is counted.
+/// Returns the bytes this job will write per volume.
+fn check_space(req: &IngestRequest, sizes: &[u64], mtimes: &[i64]) -> Result<Vec<(String, u64)>, String> {
+    let mut need: Vec<(String, u64, Vec<&str>)> = Vec::new(); // volume, bytes, destination names
+    for d in &req.destinations {
+        let p = Path::new(d);
+        if !p.is_dir() {
+            return Err(format!("Destination not available: {d}"));
+        }
+        let mut bytes = 0u64;
+        for (i, f) in req.files.iter().enumerate() {
+            if req.skip_existing {
+                if let Ok(m) = std::fs::metadata(join_rel(d, &f.rel)) {
+                    let mt = m.modified().map(secs).unwrap_or(0);
+                    if m.len() == sizes[i] && (mt - mtimes[i]).abs() <= 2 {
+                        continue; // identical file already there: will be skipped
+                    }
+                }
+            }
+            bytes += sizes[i];
+        }
+        let key = volume_key(p);
+        match need.iter_mut().find(|(k, _, _)| *k == key) {
+            Some(e) => {
+                e.1 += bytes;
+                e.2.push(d);
+            }
+            None => need.push((key, bytes, vec![d])),
+        }
+    }
+
+    for (key, bytes, dests) in &need {
+        if *bytes == 0 {
+            continue;
+        }
+        let Ok(free) = fs4::available_space(Path::new(dests[0])) else { continue };
+        let busy: u64 = jobs().lock().values().map(|j| j.outstanding_on(key)).sum();
+        let usable = free.saturating_sub(busy).saturating_sub(HEADROOM);
+        if *bytes > usable {
+            let name = Path::new(dests[0]).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| dests[0].to_string());
+            let mut msg = format!("Not enough space on {name}: this ingest needs {}", crate::human(*bytes));
+            if dests.len() > 1 {
+                msg.push_str(&format!(" ({} destinations on this drive)", dests.len()));
+            }
+            msg.push_str(&format!(", but only {} can be used. {} is free", crate::human(usable), crate::human(free)));
+            if busy > 0 {
+                msg.push_str(&format!(", running ingests still need {} of it", crate::human(busy)));
+            }
+            msg.push_str(&format!(", and {} is kept free as a safety margin.", crate::human(HEADROOM)));
+            return Err(msg);
+        }
+    }
+    Ok(need.into_iter().map(|(k, b, _)| (k, b)).collect())
 }
 
 fn run(app: Emit, req: IngestRequest, sh: Arc<Shared>, sizes: Vec<u64>, total: u64) {
@@ -840,6 +956,7 @@ fn run(app: Emit, req: IngestRequest, sh: Arc<Shared>, sizes: Vec<u64>, total: u
         },
     );
     jobs().lock().remove(&req.job_id);
+    update_keep_awake();
 }
 
 fn secs(t: std::time::SystemTime) -> i64 {

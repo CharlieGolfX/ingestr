@@ -58,3 +58,54 @@ pub fn on_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
         _ => {}
     }
 }
+
+// ------------------------------------------------------------------ quitting during an ingest
+
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+
+/// Set once the user has agreed to quit; lets the next exit request through.
+static FORCE_QUIT: AtomicBool = AtomicBool::new(false);
+/// A confirmation dialog is already on screen.
+static ASKING: AtomicBool = AtomicBool::new(false);
+
+/// True when quitting (or closing the window) must wait for the user's confirmation.
+pub fn should_block_quit() -> bool {
+    !FORCE_QUIT.load(SeqCst) && crate::ingest::running_jobs() > 0
+}
+
+/// Ask whether to quit while ingests are running. On "Quit anyway" the ingests are cancelled
+/// (which removes their partial files) and the app exits once they have stopped.
+pub fn confirm_quit<R: Runtime>(app: &AppHandle<R>) {
+    if ASKING.swap(true, SeqCst) {
+        return;
+    }
+    let n = crate::ingest::running_jobs();
+    let what = if n == 1 { "An ingest is".to_string() } else { format!("{n} ingests are") };
+    let app = app.clone();
+    app.dialog()
+        .message(format!(
+            "{what} still running. Quitting now cancels {} and the files that are not finished will not be on the destination.",
+            if n == 1 { "it" } else { "them" }
+        ))
+        .title("Quit while ingesting?")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom("Quit Anyway".into(), "Keep Ingesting".into()))
+        .show(move |quit| {
+            ASKING.store(false, SeqCst);
+            if !quit {
+                return;
+            }
+            FORCE_QUIT.store(true, SeqCst);
+            std::thread::spawn(move || {
+                crate::ingest::cancel_all();
+                for _ in 0..50 {
+                    if crate::ingest::running_jobs() == 0 {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                app.exit(0);
+            });
+        });
+}

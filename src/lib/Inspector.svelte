@@ -38,7 +38,17 @@
       if (!info) continue;
       if (!info.exists) out.push(`${d.label} is not connected`);
       else if (!info.writable) out.push(`${d.label} is read-only`);
-      else if (info.free < c.size) out.push(`${d.label} needs ${bytes(c.size - info.free)} more space`);
+    }
+    return out;
+  });
+
+  // Space is only a hint here: files already at the destination are skipped, so the engine
+  // makes the final call (it also counts other running ingests) when the ingest starts.
+  const spaceWarnings = $derived.by(() => {
+    const out: string[] = [];
+    for (const d of dests) {
+      const info = ui.destInfo[d.path];
+      if (info?.exists && info.writable && info.free < c.size) out.push(`${d.label} may need ${bytes(c.size - info.free)} more space`);
     }
     return out;
   });
@@ -260,6 +270,8 @@
   <footer class="go">
     {#if problems.length}
       <div class="problem"><Icon name="warn" size={13} /> {problems[0]}</div>
+    {:else if spaceWarnings.length}
+      <div class="problem warn" title="Files already at the destination are skipped and don't need space"><Icon name="warn" size={13} /> {spaceWarnings[0]}</div>
     {/if}
     <button class="btn primary ingest" disabled={!canIngest} onclick={() => startIngest()}>
       <Icon name="download" size={16} stroke={2} />
@@ -566,5 +578,8 @@
     color: var(--err);
     font-size: 12px;
     margin-bottom: 8px;
+  }
+  .problem.warn {
+    color: var(--accent);
   }
 </style>
