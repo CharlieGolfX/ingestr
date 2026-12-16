@@ -62,6 +62,10 @@ export interface Settings {
   proxyFormat: "h264" | "prores";
   presets: Preset[];
   activePreset: string | null;
+  /** last folder open in each drive/location (folder-by-folder sources) */
+  lastFolders: Record<string, string>;
+  /** drives/folders the user asked to treat like camera cards (scan whole, select new, auto-ingest) */
+  cardSources: string[];
   sources: string[];
   tile: number;
   view: "grid" | "list";
@@ -94,6 +98,8 @@ const DEFAULTS: Settings = {
   proxyFormat: "h264",
   presets: [],
   activePreset: null,
+  lastFolders: {},
+  cardSources: [],
   sources: [],
   tile: 176,
   view: "grid",
@@ -167,6 +173,11 @@ export const ui = $state({
   folder: "",
   filter: "media" as Filter,
   onlyNew: false,
+  /** show the selected files from every visited folder instead of the current folder */
+  showSelected: false,
+  /** folder history of the current source for back/forward */
+  back: [] as string[],
+  forward: [] as string[],
   flagFilter: "all" as FlagFilter,
   search: "",
   sort: "name" as SortKey,
@@ -274,8 +285,25 @@ const SEP = "\u0000";
 export const folderKey = (source: string, rel: string) => source + SEP + rel;
 
 /** Whether a source is scanned as a whole tree (camera cards) or folder by folder. */
+/** A recognised camera card, or a drive/folder the user marked "Treat as card". */
+export function isCard(v: Volume): boolean {
+  return v.kind === "camera" || settings.cardSources.includes(v.mount);
+}
+
 export function isRecursive(path: string | null): boolean {
-  return !!path && ui.volumes.some((v) => v.mount === path && v.kind === "camera");
+  if (!path) return false;
+  return settings.cardSources.includes(path) || ui.volumes.some((v) => v.mount === path && v.kind === "camera");
+}
+
+/** Switch a drive/folder between folder-by-folder browsing and whole-card scanning. */
+export async function setTreatAsCard(path: string, on: boolean) {
+  settings.cardSources = on ? [...new Set([...settings.cardSources, path])] : settings.cardSources.filter((p) => p !== path);
+  for (const k of Object.keys(scans)) if (k === path || k.startsWith(path + SEP)) delete scans[k];
+  selection.clear();
+  ui.folder = on ? "" : (settings.lastFolders[path] ?? "");
+  ui.back = [];
+  ui.forward = [];
+  await loadCurrent(true);
 }
 
 function scanKey(source: string): string {
@@ -324,6 +352,10 @@ export function matchesFilter(f: FileEntry, filter: Filter): boolean {
 }
 
 export function visibleFiles(): FileEntry[] {
+  if (ui.showSelected) {
+    const sel = selectedFiles();
+    return sel.sort((a, b) => a.rel.localeCompare(b.rel, undefined, { numeric: true }));
+  }
   const s = currentScan();
   if (!s) return [];
   const folder = ui.folder;
@@ -384,22 +416,61 @@ export function toast(text: string, kind: Toast["kind"] = "info", ms = 4200) {
 export async function openSource(path: string, opts: { rescan?: boolean } = {}) {
   if (ui.source !== path) {
     selection.clear();
-    ui.folder = "";
+    // Folder-by-folder sources reopen where you left them.
+    const last = settings.lastFolders[path];
+    ui.folder = !isRecursive(path) && last ? last : "";
     ui.focus = null;
     ui.anchor = -1;
     ui.viewer = null;
+    ui.back = [];
+    ui.forward = [];
+    ui.showSelected = false;
   }
   ui.source = path;
   await loadCurrent(opts.rescan);
 }
 
 /** Show a folder of the current source; non-card sources load just that folder's contents. */
-export async function openFolder(rel: string) {
-  if (ui.folder === rel) return;
+export async function openFolder(rel: string, how: "go" | "back" | "forward" = "go") {
+  if (ui.folder === rel && !ui.showSelected) return;
+  if (how === "go" && ui.folder !== rel) {
+    ui.back.push(ui.folder);
+    ui.forward = [];
+  }
   ui.folder = rel;
   ui.focus = null;
   ui.anchor = -1;
-  if (ui.source && !isRecursive(ui.source)) await loadCurrent(false);
+  ui.showSelected = false;
+  if (ui.source && !isRecursive(ui.source)) {
+    settings.lastFolders[ui.source] = rel;
+    await loadCurrent(false);
+  }
+}
+
+export function goBack() {
+  const rel = ui.back.pop();
+  if (rel === undefined) return;
+  ui.forward.push(ui.folder);
+  return openFolder(rel, "back");
+}
+
+export function goForward() {
+  const rel = ui.forward.pop();
+  if (rel === undefined) return;
+  ui.back.push(ui.folder);
+  return openFolder(rel, "forward");
+}
+
+export function goUp() {
+  if (!ui.folder) return;
+  return openFolder(ui.folder.includes("/") ? ui.folder.slice(0, ui.folder.lastIndexOf("/")) : "");
+}
+
+/** Folders the current selection lives in (relative to the source). */
+export function selectionFolders(): string[] {
+  const dirs = new Set<string>();
+  for (const f of selectedFiles()) dirs.add(f.rel.includes("/") ? f.rel.slice(0, f.rel.lastIndexOf("/")) : "");
+  return [...dirs];
 }
 
 /** Rescan what is on screen: the whole card, or the current folder. */
@@ -733,7 +804,7 @@ export async function boot() {
     if (gone.length) refreshDestInfo();
     if (first) {
       first = false;
-      const cam = vols.find((v) => v.kind === "camera");
+      const cam = vols.find((v) => isCard(v));
       if (cam && !ui.source && settings.autoOpenCards) openSource(cam.mount);
       return;
     }
@@ -744,10 +815,10 @@ export async function boot() {
       }
       if (v.kind !== "camera" && v.kind !== "removable") continue;
       toast(`${v.name} connected${v.hint ? ` · ${v.hint}` : ""}`, "info");
-      if (v.kind === "camera" && settings.autoIngest && enabledDestinations().length) {
+      if (isCard(v) && settings.autoIngest && enabledDestinations().length) {
         autoIngest(v);
         if (settings.autoOpenCards && !ui.source) openSource(v.mount);
-      } else if (settings.autoOpenCards && v.kind === "camera") {
+      } else if (settings.autoOpenCards && isCard(v)) {
         openSource(v.mount);
       }
     }

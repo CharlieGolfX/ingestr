@@ -3,7 +3,7 @@
   import Icon from "./Icon.svelte";
   import { bytes } from "./format";
   import type { Volume } from "./api";
-  import { addDestination, currentScan, ejectVolume, enabledDestinations, ingestNew, openFolder, openSource, scans, settings, ui } from "./store.svelte";
+  import { addDestination, currentScan, ejectVolume, enabledDestinations, ingestNew, isCard, openFolder, openSource, scans, settings, ui } from "./store.svelte";
 
   const cards = $derived(ui.volumes.filter((v) => v.kind === "camera" || v.kind === "removable"));
   const network = $derived(ui.volumes.filter((v) => v.kind === "network"));
@@ -51,7 +51,7 @@
           onclick={() => openSource(v.mount)}
           onkeydown={(e) => e.key === "Enter" && openSource(v.mount)}
         >
-          <span class="ico" class:cam={v.kind === "camera"}><Icon name={v.kind === "camera" ? "card" : "drive"} /></span>
+          <span class="ico" class:cam={isCard(v)}><Icon name={isCard(v) ? "card" : "drive"} /></span>
           <div class="meta">
             <div class="name">
               <span class="label">{v.name}</span>
@@ -61,7 +61,7 @@
             <div class="sub">{v.hint ?? v.fs.toUpperCase()} · {bytes(v.total - v.free)} of {bytes(v.total)}</div>
             <div class="bar"><i style="width:{used(v)}%"></i></div>
           </div>
-          {#if n && v.kind === "camera" && !busy(v.mount) && enabledDestinations().length}
+          {#if n && isCard(v) && !busy(v.mount) && enabledDestinations().length}
             <button
               class="eject go"
               title="Ingest the {n} new files from {v.name} now, without changing what's on screen"

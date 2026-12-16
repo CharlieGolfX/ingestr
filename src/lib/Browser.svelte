@@ -5,7 +5,7 @@
   import { open } from "@tauri-apps/plugin-dialog";
   import { thumbUrl, type FileEntry } from "./api";
   import { bytes, dateTime, shortDateTime } from "./format";
-  import { counts, currentScan, currentVolume, flag, matchesFilter, openFolder as showFolder, openSource, rate, ratingOf, rescan, selectedFiles, selection, settings, sourceName, startIngest, ui, visibleFiles, type Filter } from "./store.svelte";
+  import { counts, currentScan, currentVolume, flag, goBack, goForward, goUp, isRecursive, matchesFilter, openFolder as showFolder, openSource, rate, ratingOf, rescan, selectedFiles, selectionFolders, selection, setTreatAsCard, settings, sourceName, startIngest, ui, visibleFiles, type Filter } from "./store.svelte";
 
   const files = $derived(visibleFiles());
   const scan = $derived(currentScan());
@@ -30,8 +30,12 @@
   const rows = $derived(settings.view === "grid" ? Math.ceil(files.length / cols) : files.length);
   const totalH = $derived(rows * rowH + PAD * 2);
   const perRow = $derived(settings.view === "grid" ? cols : 1);
-  const firstRow = $derived(Math.max(0, Math.floor((scrollTop - PAD) / rowH) - 2));
-  const lastRow = $derived(Math.min(rows, Math.ceil((scrollTop + height) / rowH) + 2));
+  // Subfolders shown above the files when browsing folder by folder; fh = their height,
+  // which shifts the virtualized file grid down.
+  const folderTiles = $derived(scan && !scan.recursive && !ui.showSelected && !ui.search.trim() ? scan.folders : []);
+  let fh = $state(0);
+  const firstRow = $derived(Math.max(0, Math.floor((scrollTop - fh - PAD) / rowH) - 2));
+  const lastRow = $derived(Math.min(rows, Math.ceil((scrollTop - fh + height) / rowH) + 2));
   const slice = $derived(files.slice(firstRow * perRow, lastRow * perRow).map((f, k) => ({ f, i: firstRow * perRow + k })));
 
   onMount(() => {
@@ -49,7 +53,12 @@
     void ui.source;
     void ui.folder;
     void ui.filter;
+    void ui.showSelected;
     if (el) el.scrollTop = 0;
+  });
+
+  $effect(() => {
+    if (!folderTiles.length) fh = 0;
   });
 
   function pos(i: number) {
@@ -61,7 +70,7 @@
 
   function ensureVisible(i: number) {
     if (!el) return;
-    const { y } = pos(i);
+    const y = pos(i).y + fh;
     const h = settings.view === "grid" ? thumbH + CAP : LIST_ROW;
     if (y < el.scrollTop + PAD) el.scrollTop = y - PAD;
     else if (y + h > el.scrollTop + el.clientHeight - PAD) el.scrollTop = y + h - el.clientHeight + PAD;
@@ -138,6 +147,14 @@
       e.preventDefault();
       return;
     }
+    // ⌘[ back, ⌘] forward, ⌘↑ enclosing folder (Finder conventions)
+    if (mod && (e.key === "[" || e.key === "]" || e.key === "ArrowUp")) {
+      if (e.key === "[") goBack();
+      else if (e.key === "]") goForward();
+      else goUp();
+      e.preventDefault();
+      return;
+    }
     switch (e.key) {
       case "ArrowRight":
         move(1, e.shiftKey);
@@ -206,13 +223,13 @@
     if ((e.target as HTMLElement).closest(".tile")) return;
     const r = el.getBoundingClientRect();
     const x = e.clientX - r.left;
-    const y = e.clientY - r.top + el.scrollTop;
+    const y = e.clientY - r.top + el.scrollTop - fh;
     if (!(e.metaKey || e.ctrlKey || e.shiftKey)) selection.clear();
     marquee = { x0: x, y0: y, x1: x, y1: y, base: new Set(selection) };
     const mv = (ev: MouseEvent) => {
       if (!marquee || !el) return;
       marquee.x1 = ev.clientX - r.left;
-      marquee.y1 = ev.clientY - r.top + el.scrollTop;
+      marquee.y1 = ev.clientY - r.top + el.scrollTop - fh;
       if (ev.clientY > r.bottom - 20) el.scrollTop += 18;
       if (ev.clientY < r.top + 20) el.scrollTop -= 18;
       const [ax, bx] = [Math.min(marquee.x0, marquee.x1), Math.max(marquee.x0, marquee.x1)];
@@ -249,6 +266,7 @@
     other: all.filter((f) => matchesFilter(f, "other")).length,
   });
   const sel = $derived(counts(selectedFiles()));
+  const selFolders = $derived(selectionFolders().length);
   /** Breadcrumb for folder-by-folder browsing: [{ name, rel }] from the source root down. */
   const crumbs = $derived(
     ui.folder ? ui.folder.split("/").map((name, i, parts) => ({ name, rel: parts.slice(0, i + 1).join("/") })) : [],
@@ -280,6 +298,12 @@
   <header class="toolbar drag" data-tauri-drag-region>
     <div class="title" data-tauri-drag-region>
       {#if ui.source}
+        {#if !isRecursive(ui.source)}
+          <span class="nav nodrag">
+            <button class="btn ghost icon" title="Back (⌘[)" disabled={!ui.back.length} onclick={() => goBack()} aria-label="Back">‹</button>
+            <button class="btn ghost icon" title="Forward (⌘])" disabled={!ui.forward.length} onclick={() => goForward()} aria-label="Forward">›</button>
+          </span>
+        {/if}
         {#if scan && !scan.recursive && crumbs.length}
           <button class="crumb nodrag" onclick={() => showFolder("")}>{sourceName(ui.source)}</button>
           {#each crumbs as c, k (c.rel)}
@@ -290,6 +314,12 @@
           <span class="src">{sourceName(ui.source)}</span>
         {/if}
         {#if vol?.hint}<span class="hint">{vol.hint}</span>{/if}
+        {#if vol?.kind !== "camera"}
+          <label class="card-toggle nodrag" title="Scan everything at once and treat it like a camera card: new files are pre-selected and it can auto-ingest. Use for camera SSDs and recorders, not big drives.">
+            <button class="switch" class:on={isRecursive(ui.source)} onclick={() => ui.source && setTreatAsCard(ui.source, !isRecursive(ui.source))} aria-label="Treat as card"></button>
+            Treat as card
+          </label>
+        {/if}
         <button class="btn ghost icon nodrag" title="Rescan" onclick={() => rescan()}>
           <span class:spin={ui.scanning}><Icon name="refresh" size={14} /></span>
         </button>
@@ -355,15 +385,25 @@
       <div class="placeholder"><div class="spinner"></div><p>Reading storage media…</p></div>
     {:else if ui.scanError}
       <div class="placeholder"><Icon name="warn" size={28} /><p>{ui.scanError}</p></div>
-    {:else if scan && !files.length}
+    {:else if scan && !files.length && !folderTiles.length}
       <div class="placeholder">
         <p>
-          {#if ui.onlyNew}Everything here has already been ingested.
-          {:else if !scan.recursive && !scan.files.length && scan.folders.length}No files in this folder. Open a subfolder on the left.
+          {#if ui.showSelected}Nothing is selected.
+          {:else if ui.onlyNew}Everything here has already been ingested.
           {:else}No files match.{/if}
         </p>
       </div>
     {:else}
+      {#if folderTiles.length}
+        <nav class="folders" bind:clientHeight={fh} aria-label="Folders">
+          {#each folderTiles as d (d.rel)}
+            <button class="folder-tile" onclick={() => showFolder(d.rel)} title="Open {d.name}">
+              <Icon name="folder" size={18} />
+              <span>{d.name}</span>
+            </button>
+          {/each}
+        </nav>
+      {/if}
       {#if settings.view === "list"}
         <div class="list-head" style="top:0">
           <span class="c-name">Name</span><span class="c-type">Type</span><span class="c-size">Size</span><span class="c-date">Date</span><span class="c-dir">Folder</span><span class="c-st">Status</span>
@@ -462,6 +502,12 @@
       {#if fresh && fresh !== files.length}<span class="dot">·</span><span class="new-n">{fresh} new</span>{/if}
       <span class="dot">·</span>
       <span class:hl={sel.total > 0}>{sel.total} selected{sel.total ? ` (${bytes(sel.size)})` : ""}</span>
+      {#if selFolders > 1 || ui.showSelected}
+        <span class="dot">·</span>
+        <button class="link" onclick={() => (ui.showSelected = !ui.showSelected)} title="List every selected file, wherever it is">
+          {ui.showSelected ? "Back to folder" : `in ${selFolders} folders · show`}
+        </button>
+      {/if}
       <div class="spacer"></div>
       <span class="hints">
         <span class="kbd">Space</span> preview <span class="kbd">0</span>–<span class="kbd">5</span> rate <span class="kbd">P</span> pick <span class="kbd">X</span> reject <span class="kbd">N</span> select new <span class="kbd">⌘↩</span> ingest
@@ -547,6 +593,58 @@
   }
   .stars-l {
     color: var(--accent);
+  }
+  .nav {
+    display: inline-flex;
+    gap: 2px;
+  }
+  .nav .btn {
+    font-size: 18px;
+    line-height: 1;
+    width: 24px;
+  }
+  .card-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .folders {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 14px 14px 4px;
+  }
+  .folder-tile {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    max-width: 260px;
+    padding: 8px 12px;
+    border-radius: 8px;
+    background: var(--panel-2);
+    border: 1px solid var(--line);
+    color: var(--text-2);
+    font-size: 12.5px;
+  }
+  .folder-tile span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .folder-tile:hover {
+    border-color: var(--accent);
+    color: var(--text);
+  }
+  .link {
+    background: none;
+    border: 0;
+    padding: 0;
+    font: inherit;
+    color: var(--accent);
+    cursor: pointer;
   }
   .crumb {
     background: none;
