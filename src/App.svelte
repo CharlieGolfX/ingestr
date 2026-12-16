@@ -63,11 +63,11 @@
     align-items: center;
   }
   .toast {
-    background: #2b2b31;
+    background: var(--toast-bg);
     border: 1px solid var(--line-2);
     padding: 9px 14px;
     border-radius: 9px;
-    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+    box-shadow: 0 10px 30px var(--shadow);
     max-width: 560px;
     font-size: 12.5px;
     animation: up 0.18s ease-out;
@@ -77,7 +77,7 @@
   }
   .toast.error {
     border-color: rgba(255, 90, 79, 0.6);
-    color: #ffd0cc;
+    color: var(--err-text);
   }
   @keyframes up {
     from {

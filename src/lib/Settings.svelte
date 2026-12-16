@@ -117,6 +117,14 @@
     <div class="body">
       {#if tab === "general"}
         <section>
+          <h3>Appearance</h3>
+          <div class="seg full" role="radiogroup" aria-label="Appearance">
+            {#each [["system", "Match system"], ["light", "Light"], ["dark", "Dark"]] as [v, label] (v)}
+              <button role="radio" aria-checked={display.theme === v} class:on={display.theme === v} onclick={() => (display.theme = v as typeof display.theme)}>{label}</button>
+            {/each}
+          </div>
+        </section>
+        <section>
           <h3>Date & time</h3>
           <div class="field two">
             <label>
@@ -134,7 +142,7 @@
             </label>
           </div>
           <p class="example">Example: <b>{dateTime(sample)}</b></p>
-          <p class="note">Affects how dates are shown in the app. The {"{date}"} and {"{shootdate}"} tokens in folder and file names always use yyyy-mm-dd so folders sort in date order.</p>
+          <p class="note">Affects how dates are shown in the app. The {"{date}"} and {"{shootdate}"} tokens in folder and file names use yyyy-mm-dd so folders sort in date order; write e.g. {"{shootdate:dd.mm.yyyy}"} for another format.</p>
         </section>
         <section>
           <h3>Sizes</h3>
@@ -147,7 +155,7 @@
         <section>
           <h3>Ratings</h3>
           <label class="toggle">
-            <button class="switch" class:on={settings.writeRatingsXmp} onclick={() => (settings.writeRatingsXmp = !settings.writeRatingsXmp)} aria-label="Write XMP"></button>
+            <button class="switch" role="switch" aria-checked={settings.writeRatingsXmp} class:on={settings.writeRatingsXmp} onclick={() => (settings.writeRatingsXmp = !settings.writeRatingsXmp)} aria-label="Write XMP"></button>
             <span>Save star ratings and picks with RAW files as XMP sidecars</span>
           </label>
           <p class="note">Rate with 0–5 and flag with P (pick), X (reject) and U (clear) while browsing. Lightroom, Bridge and Capture One read the XMP files. Rejects are saved as rating −1, picks as the label "Pick". An XMP that's already on the card is copied as it is and not changed.</p>
@@ -155,7 +163,7 @@
         <section>
           <h3>Notifications</h3>
           <label class="toggle">
-            <button class="switch" class:on={settings.notifyOnFinish} onclick={() => (settings.notifyOnFinish = !settings.notifyOnFinish)} aria-label="Notify"></button>
+            <button class="switch" role="switch" aria-checked={settings.notifyOnFinish} class:on={settings.notifyOnFinish} onclick={() => (settings.notifyOnFinish = !settings.notifyOnFinish)} aria-label="Notify"></button>
             <span>Notify me when an ingest finishes or fails</span>
           </label>
         </section>
@@ -163,19 +171,19 @@
         <section>
           <h3>When a card is inserted</h3>
           <label class="toggle">
-            <button class="switch" class:on={settings.autoOpenCards} onclick={() => (settings.autoOpenCards = !settings.autoOpenCards)} aria-label="Open"></button>
+            <button class="switch" role="switch" aria-checked={settings.autoOpenCards} class:on={settings.autoOpenCards} onclick={() => (settings.autoOpenCards = !settings.autoOpenCards)} aria-label="Open"></button>
             <span>Open the card automatically</span>
           </label>
           <label class="toggle">
-            <button class="switch" class:on={settings.selectNewOnOpen} onclick={() => (settings.selectNewOnOpen = !settings.selectNewOnOpen)} aria-label="Select new"></button>
+            <button class="switch" role="switch" aria-checked={settings.selectNewOnOpen} class:on={settings.selectNewOnOpen} onclick={() => (settings.selectNewOnOpen = !settings.selectNewOnOpen)} aria-label="Select new"></button>
             <span>Pre-select files that have not been ingested before</span>
           </label>
           <label class="toggle">
-            <button class="switch" class:on={settings.autoIngest} onclick={() => (settings.autoIngest = !settings.autoIngest)} aria-label="Auto"></button>
+            <button class="switch" role="switch" aria-checked={settings.autoIngest} class:on={settings.autoIngest} onclick={() => (settings.autoIngest = !settings.autoIngest)} aria-label="Auto"></button>
             <span><b>Auto-ingest</b> new files to the enabled destinations</span>
           </label>
           <label class="toggle">
-            <button class="switch" class:on={settings.autoEject} onclick={() => (settings.autoEject = !settings.autoEject)} aria-label="Eject"></button>
+            <button class="switch" role="switch" aria-checked={settings.autoEject} class:on={settings.autoEject} onclick={() => (settings.autoEject = !settings.autoEject)} aria-label="Eject"></button>
             <span>Eject the card after a successful ingest</span>
           </label>
           <p class="note">These apply to recognised camera cards. Other drives and folders are browsed folder by folder and never ingested automatically.</p>
@@ -185,7 +193,7 @@
           <h3>Hand-off</h3>
           <p class="note">Runs when an ingest finishes without errors. "Ingest folder" is the folder this ingest created on the first destination.</p>
           <label class="toggle">
-            <button class="switch" class:on={settings.afterReveal} onclick={() => (settings.afterReveal = !settings.afterReveal)} aria-label="Reveal"></button>
+            <button class="switch" role="switch" aria-checked={settings.afterReveal} class:on={settings.afterReveal} onclick={() => (settings.afterReveal = !settings.afterReveal)} aria-label="Reveal"></button>
             <span>Show the ingest folder in {ui.tools.platform === "macos" ? "Finder" : ui.tools.platform === "windows" ? "Explorer" : "the file manager"}</span>
           </label>
           <div class="app-row">
@@ -206,7 +214,7 @@
         <section>
           <h3>Proxies</h3>
           <label class="toggle">
-            <button class="switch" class:on={settings.proxies} onclick={() => (settings.proxies = !settings.proxies)} aria-label="Proxies"></button>
+            <button class="switch" role="switch" aria-checked={settings.proxies} class:on={settings.proxies} onclick={() => (settings.proxies = !settings.proxies)} aria-label="Proxies"></button>
             <span>Make edit proxies of the video after each ingest</span>
           </label>
           {#if settings.proxies}
@@ -288,7 +296,7 @@
   .scrim {
     position: fixed;
     inset: 0;
-    background: rgba(0, 0, 0, 0.5);
+    background: var(--scrim);
     display: grid;
     place-items: center;
     z-index: 90;
@@ -304,7 +312,7 @@
     background: var(--panel);
     border: 1px solid var(--line-2);
     border-radius: 12px;
-    box-shadow: 0 30px 80px rgba(0, 0, 0, 0.6);
+    box-shadow: 0 30px 80px var(--shadow);
     overflow: hidden;
   }
   nav {

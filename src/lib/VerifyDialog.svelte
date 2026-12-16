@@ -132,7 +132,7 @@
   .scrim {
     position: fixed;
     inset: 0;
-    background: rgba(0, 0, 0, 0.5);
+    background: var(--scrim);
     display: grid;
     place-items: center;
     z-index: 90;
@@ -146,7 +146,7 @@
     border: 1px solid var(--line-2);
     border-radius: 12px;
     padding: 20px 22px 16px;
-    box-shadow: 0 30px 80px rgba(0, 0, 0, 0.6);
+    box-shadow: 0 30px 80px var(--shadow);
   }
   h2 {
     margin: 0;

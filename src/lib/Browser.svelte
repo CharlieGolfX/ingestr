@@ -76,6 +76,23 @@
     else if (y + h > el.scrollTop + el.clientHeight - PAD) el.scrollTop = y + h - el.clientHeight + PAD;
   }
 
+  // ---- screen readers
+  const focusIndex = $derived(ui.focus ? files.findIndex((f) => f.path === ui.focus) : -1);
+  const KIND_NAME: Record<string, string> = { raw: "raw photo", photo: "photo", video: "video", audio: "audio", sidecar: "sidecar", other: "file" };
+  function describe(f: (typeof files)[number]): string {
+    const r = ratingOf(f.path);
+    return [
+      f.name,
+      KIND_NAME[f.kind] ?? "file",
+      bytes(f.size),
+      f.ingested ? "already ingested" : "new",
+      r.stars ? `${r.stars} star${r.stars > 1 ? "s" : ""}` : "",
+      r.flag === "pick" ? "pick" : r.flag === "reject" ? "rejected" : "",
+    ]
+      .filter(Boolean)
+      .join(", ");
+  }
+
   // ---- selection
   function clickItem(e: MouseEvent, f: FileEntry, i: number) {
     if (e.shiftKey && ui.anchor >= 0) {
@@ -138,6 +155,8 @@
   function onKey(e: KeyboardEvent) {
     const t = e.target as HTMLElement;
     if (t && (t.tagName === "INPUT" || t.tagName === "SELECT" || t.tagName === "TEXTAREA")) return;
+    // A focused button (reached with Tab) gets its own Space/Enter.
+    if (t && t.tagName === "BUTTON" && (e.key === " " || e.key === "Enter")) return;
     const mod = e.metaKey || e.ctrlKey;
     if (ui.viewer) return; // viewer handles its own keys
     if (ui.showSettings || ui.verify.open) return; // a dialog is open
@@ -316,7 +335,7 @@
         {#if vol?.hint}<span class="hint">{vol.hint}</span>{/if}
         {#if vol?.kind !== "camera"}
           <label class="card-toggle nodrag" title="Scan everything at once and treat it like a camera card: new files are pre-selected and it can auto-ingest. Use for camera SSDs and recorders, not big drives.">
-            <button class="switch" class:on={isRecursive(ui.source)} onclick={() => ui.source && setTreatAsCard(ui.source, !isRecursive(ui.source))} aria-label="Treat as card"></button>
+            <button class="switch" role="switch" aria-checked={isRecursive(ui.source)} class:on={isRecursive(ui.source)} onclick={() => ui.source && setTreatAsCard(ui.source, !isRecursive(ui.source))} aria-label="Treat as card"></button>
             Treat as card
           </label>
         {/if}
@@ -350,7 +369,7 @@
         {/each}
       </div>
       <label class="chk" title="Show only files that have not been ingested before">
-        <button class="switch" class:on={ui.onlyNew} onclick={() => (ui.onlyNew = !ui.onlyNew)} aria-label="Only new"></button>
+        <button class="switch" role="switch" aria-checked={ui.onlyNew} class:on={ui.onlyNew} onclick={() => (ui.onlyNew = !ui.onlyNew)} aria-label="Only new"></button>
         New only
       </label>
       <select bind:value={ui.flagFilter} class="sort" title="Filter by pick/reject and rating">
@@ -373,7 +392,7 @@
     </div>
   {/if}
 
-  <div class="viewport" bind:this={el} onscroll={() => el && (scrollTop = el.scrollTop)} onmousedown={onBgDown} role="listbox" tabindex="-1" aria-multiselectable="true">
+  <div class="viewport" bind:this={el} onscroll={() => el && (scrollTop = el.scrollTop)} onmousedown={onBgDown} role="listbox" tabindex="0" aria-multiselectable="true" aria-label="Files" aria-activedescendant={focusIndex >= 0 ? `item-${focusIndex}` : undefined}>
     {#if !ui.source}
       <div class="placeholder">
         <div class="hero"><Icon name="card" size={44} stroke={1.2} /></div>
@@ -422,6 +441,8 @@
               onclick={(e) => clickItem(e, f, i)}
               ondblclick={() => (ui.viewer = ui.focus = f.path)}
               role="option"
+              id="item-{i}"
+              aria-label={describe(f)}
               aria-selected={selection.has(f.path)}
               tabindex="-1"
               onkeydown={() => {}}
@@ -445,7 +466,7 @@
                 {#if f.ingested}<span class="done" title="Already ingested"><Icon name="check" size={11} stroke={2.4} /></span>{/if}
                 {#if ratingOf(f.path).flag === "reject"}<span class="flag reject" title="Rejected (X)">✕</span>{:else if ratingOf(f.path).flag === "pick"}<span class="flag pick" title="Pick (P)">⚑</span>{/if}
                 {#if ratingOf(f.path).stars}<span class="stars" title="{ratingOf(f.path).stars} stars">{"★".repeat(ratingOf(f.path).stars)}</span>{/if}
-                <button class="check" onclick={(e) => toggle(e, f, i)} aria-label="Toggle selection">
+                <button class="check" onclick={(e) => toggle(e, f, i)} aria-label="Toggle selection" tabindex="-1">
                   {#if selection.has(f.path)}<Icon name="check" size={12} stroke={2.6} />{/if}
                 </button>
               </div>
@@ -464,12 +485,14 @@
               onclick={(e) => clickItem(e, f, i)}
               ondblclick={() => (ui.viewer = ui.focus = f.path)}
               role="option"
+              id="item-{i}"
+              aria-label={describe(f)}
               aria-selected={selection.has(f.path)}
               tabindex="-1"
               onkeydown={() => {}}
             >
               <span class="c-name">
-                <button class="check small" onclick={(e) => toggle(e, f, i)} aria-label="Toggle selection">
+                <button class="check small" onclick={(e) => toggle(e, f, i)} aria-label="Toggle selection" tabindex="-1">
                   {#if selection.has(f.path)}<Icon name="check" size={10} stroke={2.6} />{/if}
                 </button>
                 <span class="kind {f.kind}"><Icon name={kindIcon(f.kind)} size={13} /></span>
@@ -760,7 +783,7 @@
   .thumb {
     position: relative;
     border-radius: var(--radius);
-    background: #0d0d0f;
+    background: var(--thumb-bg);
     overflow: hidden;
     display: grid;
     place-items: center;
@@ -777,7 +800,7 @@
     opacity: 1;
   }
   .kind-ico {
-    color: #4a4a52;
+    color: var(--thumb-ico);
   }
   .tile.sel .thumb {
     box-shadow: 0 0 0 2px var(--accent);
@@ -922,7 +945,7 @@
     color: var(--text-2);
   }
   .row.odd {
-    background: rgba(255, 255, 255, 0.015);
+    background: var(--row-odd);
   }
   .row.sel {
     background: var(--accent-soft);
@@ -930,6 +953,19 @@
   }
   .row.focus {
     box-shadow: inset 2px 0 0 var(--accent);
+  }
+  /* Keyboard focus in the file list: ring the current item, not the whole list. */
+  .viewport:focus-visible {
+    outline: none;
+    box-shadow: inset 0 0 0 1px var(--focus);
+  }
+  .viewport:focus-visible .tile.focus .thumb {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+  .viewport:focus-visible .row.focus {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
   }
   .row span {
     white-space: nowrap;

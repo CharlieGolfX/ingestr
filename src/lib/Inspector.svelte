@@ -208,7 +208,7 @@
       {#each settings.destinations as d (d.id)}
         {@const info = ui.destInfo[d.path]}
         <div class="dest" class:off={!d.enabled} class:bad={info && (!info.exists || !info.writable)}>
-          <button class="switch" class:on={d.enabled} onclick={() => (d.enabled = !d.enabled)} aria-label="Enable destination"></button>
+          <button class="switch" role="switch" aria-checked={d.enabled} class:on={d.enabled} onclick={() => (d.enabled = !d.enabled)} aria-label="Enable destination"></button>
           <div class="dmeta">
             <div class="dname">
               {#if info?.network}<span class="net" title="Network storage ({info.fs})"><Icon name="network" size={12} /></span>{/if}
@@ -267,7 +267,7 @@
         {#each FOLDER_TOKENS as t (t)}<button onclick={() => insertToken(folderInput, "folderTemplate", t)}>{t}</button>{/each}
       </div>
       <label class="toggle">
-        <button class="switch" class:on={settings.keepStructure} onclick={() => (settings.keepStructure = !settings.keepStructure)} aria-label="Keep structure"></button>
+        <button class="switch" role="switch" aria-checked={settings.keepStructure} class:on={settings.keepStructure} onclick={() => (settings.keepStructure = !settings.keepStructure)} aria-label="Keep structure"></button>
         <span>Keep source folder structure <small>(recommended for video: XAVC, P2, AVCHD)</small></span>
       </label>
       <label class="field">
@@ -314,7 +314,7 @@
         </label>
       </div>
       <label class="toggle">
-        <button class="switch" class:on={settings.mhl} onclick={() => (settings.mhl = !settings.mhl)} aria-label="MHL"></button>
+        <button class="switch" role="switch" aria-checked={settings.mhl} class:on={settings.mhl} onclick={() => (settings.mhl = !settings.mhl)} aria-label="MHL"></button>
         <span>Write MHL + CSV report</span>
       </label>
       {#if settings.mhl}
@@ -331,11 +331,11 @@
         {/if}
       {/if}
       <label class="toggle">
-        <button class="switch" class:on={settings.skipExisting} onclick={() => (settings.skipExisting = !settings.skipExisting)} aria-label="Skip"></button>
+        <button class="switch" role="switch" aria-checked={settings.skipExisting} class:on={settings.skipExisting} onclick={() => (settings.skipExisting = !settings.skipExisting)} aria-label="Skip"></button>
         <span>Skip files already at destination</span>
       </label>
       <label class="toggle">
-        <button class="switch" class:on={settings.includeSidecars} onclick={() => (settings.includeSidecars = !settings.includeSidecars)} aria-label="Sidecars"></button>
+        <button class="switch" role="switch" aria-checked={settings.includeSidecars} class:on={settings.includeSidecars} onclick={() => (settings.includeSidecars = !settings.includeSidecars)} aria-label="Sidecars"></button>
         <span>Include sidecars <small>(XMP, XML, THM, LRV…)</small></span>
       </label>
     </section>
@@ -538,7 +538,7 @@
   .dbar i {
     display: block;
     height: 100%;
-    background: #6b6b74;
+    background: var(--bar-used);
   }
   .dbar b {
     display: block;
