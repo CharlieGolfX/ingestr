@@ -192,6 +192,8 @@ export const api = {
   clearCache: () => invoke<number>("clear_cache"),
   checkUpdate: () => invoke<{ enabled: boolean; current: string; version: string | null; notes: string | null }>("check_update"),
   installUpdate: () => invoke<void>("install_update"),
+  setFfmpeg: (path: string | null) =>
+    invoke<{ ffmpeg: string | null; ffprobe: string | null; platform: string; updates: boolean }>("set_ffmpeg", { path }),
   cancelIngest: (jobId: string) => invoke<void>("cancel_ingest", { jobId }),
   pauseIngest: (jobId: string, paused: boolean) => invoke<void>("pause_ingest", { jobId, paused }),
   eject: (mount: string) => invoke<void>("eject", { mount }),

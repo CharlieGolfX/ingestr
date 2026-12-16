@@ -78,7 +78,37 @@ With the feature on, *Check for Updates…* in the app menu (Help menu on Window
 Settings → General find and install updates; installing is refused while an ingest runs.
 Builds without it have no menu item, and Settings shows "This build doesn't update itself".
 
-## 3. Windows and Linux builds
+## 3. ffmpeg: rely on the user's, or bundle it
+
+Ingestr works without ffmpeg but needs it for video thumbnails, playing MXF/MTS and other
+formats the system can't, and proxies. It looks, in order: the program chosen in
+Settings → Tools & data, `INGESTR_FFMPEG`/`INGESTR_FFPROBE`, next to the Ingestr executable
+(and `../Resources` in the macOS app), then the PATH and Homebrew/MacPorts/snap folders.
+
+**Not bundled (current setup).** Smallest app, no licensing questions for you; users install
+ffmpeg themselves (Homebrew, winget, apt) or point Settings at it.
+
+**Bundled.** Add both programs as Tauri sidecars and they are found automatically:
+
+1. Get static builds for each target and name them with the target triple, e.g.
+   `src-tauri/binaries/ffmpeg-aarch64-apple-darwin`, `ffprobe-aarch64-apple-darwin`,
+   `ffmpeg-x86_64-pc-windows-msvc.exe`, …
+2. In `tauri.conf.json`: `"bundle": { "externalBin": ["binaries/ffmpeg", "binaries/ffprobe"] }`.
+3. On macOS they must be signed with your Developer ID too; Tauri signs sidecars during the
+   signed build.
+
+Things to decide before bundling (this is a summary, not legal advice):
+
+- **Size:** static ffmpeg + ffprobe add roughly 70–150 MB per platform/architecture.
+- **License:** ffmpeg is LGPL 2.1+ by default, but builds with `--enable-gpl` (which include
+  libx264) are GPL. Shipping either means including its license, saying which build it is and
+  offering its source; check the terms of the build you pick. An LGPL build is the simpler
+  choice to redistribute.
+- **Proxies with an LGPL build:** on macOS proxies use Apple's hardware H.264 encoder
+  (`h264_videotoolbox`), which LGPL builds have. On Windows/Linux the H.264 proxy uses libx264,
+  which only GPL builds have; with an LGPL build choose ProRes Proxy instead.
+
+## 4. Windows and Linux builds
 
 See `.github/workflows/build.yml`: push a tag like `v0.2.0` (or run it by hand) on GitHub and
 it builds macOS, Windows and Linux bundles. Signing secrets for it go in the repository's

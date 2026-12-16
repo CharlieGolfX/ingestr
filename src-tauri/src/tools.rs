@@ -2,10 +2,25 @@
 
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use parking_lot::RwLock;
+
+/// Folder the user picked in Settings (where ffmpeg and ffprobe live); searched first.
+static CHOSEN: RwLock<Option<PathBuf>> = RwLock::new(None);
+/// Cached lookups: None = not looked up yet.
+static FOUND: RwLock<Option<(Option<PathBuf>, Option<PathBuf>)>> = RwLock::new(None);
+
+fn exe_name(name: &str) -> String {
+    if cfg!(windows) { format!("{name}.exe") } else { name.to_string() }
+}
 
 fn find_bin(name: &str) -> Option<PathBuf> {
-    let exe = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
+    let exe = exe_name(name);
+    if let Some(dir) = CHOSEN.read().as_ref() {
+        let p = dir.join(&exe);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
     // 1. Explicit override
     if let Ok(p) = std::env::var(format!("INGESTR_{}", name.to_uppercase())) {
         let p = PathBuf::from(p);
@@ -33,14 +48,42 @@ fn find_bin(name: &str) -> Option<PathBuf> {
     dirs.into_iter().map(|d| d.join(&exe)).find(|p| p.is_file())
 }
 
-pub fn ffmpeg() -> Option<&'static PathBuf> {
-    static P: OnceLock<Option<PathBuf>> = OnceLock::new();
-    P.get_or_init(|| find_bin("ffmpeg")).as_ref()
+fn found() -> (Option<PathBuf>, Option<PathBuf>) {
+    if let Some(f) = FOUND.read().as_ref() {
+        return f.clone();
+    }
+    let f = (find_bin("ffmpeg"), find_bin("ffprobe"));
+    *FOUND.write() = Some(f.clone());
+    f
 }
 
-pub fn ffprobe() -> Option<&'static PathBuf> {
-    static P: OnceLock<Option<PathBuf>> = OnceLock::new();
-    P.get_or_init(|| find_bin("ffprobe")).as_ref()
+pub fn ffmpeg() -> Option<PathBuf> {
+    found().0
+}
+
+pub fn ffprobe() -> Option<PathBuf> {
+    found().1
+}
+
+/// Use the ffmpeg at `path` (the ffmpeg program itself; ffprobe is looked for next to it), or go
+/// back to searching the usual places with None. Checks that it actually runs.
+pub fn choose_ffmpeg(path: Option<&str>) -> Result<(), String> {
+    let dir = match path {
+        Some(p) => {
+            let p = PathBuf::from(p);
+            let dir = if p.is_dir() { p.clone() } else { p.parent().map(PathBuf::from).unwrap_or_default() };
+            let bin = dir.join(exe_name("ffmpeg"));
+            let ok = quiet(&mut Command::new(&bin)).arg("-version").stdout(Stdio::null()).status().map(|s| s.success()).unwrap_or(false);
+            if !ok {
+                return Err(format!("{} isn't a working ffmpeg.", bin.display()));
+            }
+            Some(dir)
+        }
+        None => None,
+    };
+    *CHOSEN.write() = dir;
+    *FOUND.write() = None;
+    Ok(())
 }
 
 pub fn quiet(cmd: &mut Command) -> &mut Command {

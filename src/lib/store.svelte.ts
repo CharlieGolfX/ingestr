@@ -68,6 +68,8 @@ export interface Settings {
   cardSources: string[];
   /** size limit of the thumbnail/preview cache, bytes */
   cacheLimit: number;
+  /** ffmpeg chosen in Settings; "" = find it automatically */
+  ffmpegPath: string;
   sources: string[];
   tile: number;
   view: "grid" | "list";
@@ -103,6 +105,7 @@ const DEFAULTS: Settings = {
   lastFolders: {},
   cardSources: [],
   cacheLimit: 2_000_000_000,
+  ffmpegPath: "",
   sources: [],
   tile: 176,
   view: "grid",
@@ -788,6 +791,10 @@ export async function boot() {
   api.setCacheLimit(settings.cacheLimit).catch(() => {});
   if (started) return;
   started = true;
+  if (settings.ffmpegPath) {
+    // Fall back to the automatic search if the chosen ffmpeg has gone away.
+    await api.setFfmpeg(settings.ffmpegPath).catch((e) => toast(`${e} Looking for ffmpeg in the usual places instead.`, "error", 9000));
+  }
   ui.tools = await api.toolStatus().catch(() => ui.tools);
   refreshDestInfo();
   setInterval(refreshDestInfo, 15000);

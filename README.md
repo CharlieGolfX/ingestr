@@ -98,9 +98,10 @@ Sidecars (XMP, THM, Sony XML/THMNL, GoPro LRV, SRT…) are attached to their med
 and travel with it. RAW+JPEG pairs are flagged.
 
 **ffmpeg** is optional but recommended: it is used for video thumbnails without a
-camera sidecar, MXF/MTS playback and compressed-audio waveforms. The app finds it next
-to its executable, on `PATH`, in Homebrew locations, or via `INGESTR_FFMPEG`. For
-distribution, put `ffmpeg`/`ffprobe` in the bundle (Tauri `externalBin`). BRAW and R3D
+camera sidecar, MXF/MTS playback, compressed-audio waveforms and proxies. The app uses the
+one chosen in Settings → Tools & data, or finds it next to its executable, on `PATH`, in
+Homebrew locations, or via `INGESTR_FFMPEG`. Bundling it is possible (see RELEASING.md for
+the size and licensing trade-offs). BRAW and R3D
 are ingested and verified normally, but previewing them needs the vendors' SDKs
 (on macOS, QuickLook plugins are used when installed).
 

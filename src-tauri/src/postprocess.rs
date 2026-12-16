@@ -166,7 +166,7 @@ fn make_one(ff: &Path, input: &Path, out: &Path, format: &str) -> Result<(), Str
 /// Make proxies one file at a time in the background, reporting "proxy-progress" and
 /// "proxy-done". Existing proxies are kept.
 pub fn start_proxies(emit: Emit, req: ProxyRequest) -> Result<(), String> {
-    let ff = tools::ffmpeg().ok_or("ffmpeg is needed to make proxies. Install it (brew install ffmpeg) and restart Ingestr.")?.clone();
+    let ff = tools::ffmpeg().ok_or("ffmpeg is needed to make proxies. Install it (e.g. brew install ffmpeg) or choose it in Settings > Tools & data.")?;
     let cancel = Arc::new(AtomicBool::new(false));
     cancels().lock().insert(req.task_id.clone(), cancel.clone());
     std::thread::Builder::new()

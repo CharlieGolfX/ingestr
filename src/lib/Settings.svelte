@@ -73,6 +73,24 @@
     }
   });
 
+  // ---- ffmpeg
+  async function chooseFfmpeg() {
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const p = await open({ multiple: false, directory: false, title: "Choose the ffmpeg program" });
+    if (typeof p !== "string") return;
+    try {
+      ui.tools = await api.setFfmpeg(p);
+      settings.ffmpegPath = p;
+      toast("Using this ffmpeg from now on", "ok");
+    } catch (e) {
+      toast(String(e), "error", 8000);
+    }
+  }
+  async function autoFfmpeg() {
+    ui.tools = await api.setFfmpeg(null);
+    settings.ffmpegPath = "";
+  }
+
   async function clearHistory() {
     if (!confirm("Forget which files have been ingested? Every file will show as new again.")) return;
     await api.clearHistory();
@@ -289,7 +307,15 @@
             <span class={ui.tools.ffprobe ? "ok" : "bad"}>{ui.tools.ffprobe ?? "not found"}</span>
           </div>
           <div class="kv"><span>Platform</span><span>{ui.tools.platform}</span></div>
-          <p class="note">Install ffmpeg with Homebrew (<code>brew install ffmpeg</code>) or point to it with the INGESTR_FFMPEG / INGESTR_FFPROBE environment variables.</p>
+          <div class="row">
+            <button class="btn" onclick={chooseFfmpeg}>Choose ffmpeg…</button>
+            {#if settings.ffmpegPath}<button class="btn ghost" onclick={autoFfmpeg}>Find automatically</button>{/if}
+          </div>
+          <p class="note">
+            ffmpeg makes video thumbnails, plays formats the system can't (MXF, MTS, ProRes RAW on some systems) and makes proxies.
+            {#if ui.tools.platform === "macos"}Install it with Homebrew (<code>brew install ffmpeg</code>) or{:else if ui.tools.platform === "windows"}Install it with <code>winget install ffmpeg</code> or{:else}Install it from your package manager or{/if}
+            choose any ffmpeg program here; ffprobe is used from the same folder.
+          </p>
         </section>
         <section>
           <h3>Verify a backup</h3>

@@ -330,6 +330,13 @@ fn updater_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry, ()> {
     tauri::plugin::Builder::new("no-updater").build()
 }
 
+/// Use a specific ffmpeg (None = find it automatically again).
+#[tauri::command]
+fn set_ffmpeg(path: Option<String>) -> Result<ToolStatus, String> {
+    tools::choose_ffmpeg(path.as_deref())?;
+    Ok(tool_status())
+}
+
 #[tauri::command]
 fn tool_status() -> ToolStatus {
     ToolStatus {
@@ -443,6 +450,7 @@ pub fn run() {
             verify_backup,
             cancel_verify,
             hand_off,
+            set_ffmpeg,
             updates::check_update,
             updates::install_update,
             cache_usage,
