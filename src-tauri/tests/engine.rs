@@ -107,14 +107,17 @@ fn sony_card_attaches_xml_and_thumbnail_to_clip() {
     let card = Tmp::new("sony");
     write(&card.path("PRIVATE/M4ROOT/CLIP/C0001.MP4"), 4000, 1);
     write(&card.path("PRIVATE/M4ROOT/CLIP/C0001M01.XML"), 300, 2);
-    write(&card.path("PRIVATE/M4ROOT/THMNL/C0001T01.JPG"), 200, 3);
+    // Real Sony cards name the folder THMBNL; some older models THMNL.
+    write(&card.path("PRIVATE/M4ROOT/THMBNL/C0001T01.JPG"), 200, 3);
+    write(&card.path("PRIVATE/M4ROOT/CLIP/C0002.MP4"), 4000, 4);
+    write(&card.path("PRIVATE/M4ROOT/THMNL/C0002T01.JPG"), 100, 5);
 
     let r = scan::scan(&card.s(), "", true).unwrap();
-    assert_eq!(r.files.len(), 1, "XML and thumbnail travel with the clip, not as files of their own");
-    let clip = &r.files[0];
-    assert_eq!(clip.name, "C0001.MP4");
-    assert_eq!(clip.sidecars.len(), 2);
-    assert_eq!(clip.sidecar_bytes, 500);
+    let names: Vec<&str> = r.files.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["C0001.MP4", "C0002.MP4"], "XML and thumbnails travel with their clip, not as photos");
+    assert_eq!(r.files[0].sidecars.len(), 2);
+    assert_eq!(r.files[0].sidecar_bytes, 500);
+    assert_eq!(r.files[1].sidecars.len(), 1);
 }
 
 #[test]

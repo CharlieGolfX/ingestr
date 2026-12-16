@@ -99,6 +99,9 @@ pub fn get() -> &'static Thumbs {
     THUMBS.get().expect("preview::init not called")
 }
 
+/// Longest a thumbnail helper (QuickLook, sips, ffmpeg) may take before it's given up on.
+const HELPER_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
+
 fn cache_key(path: &str) -> Option<String> {
     let md = std::fs::metadata(path).ok()?;
     let mt = md.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
@@ -294,7 +297,7 @@ fn video_thumb(path: &str, _ext: &str) -> Option<Vec<u8>> {
         .args(["-i", path, "-frames:v", "1", "-vf"])
         .arg(format!("scale='min({s},iw)':'min({s},ih)':force_original_aspect_ratio=decrease", s = THUMB_SIZE))
         .args(["-q:v", "5", "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1"]);
-    let o = tools::quiet(&mut c).output().ok()?;
+    let o = tools::output_within(&mut c, HELPER_LIMIT)?;
     if o.stdout.len() > 100 {
         Some(o.stdout)
     } else {
@@ -307,7 +310,7 @@ fn os_render(path: &str, size: u32) -> Option<Vec<u8>> {
     let tmp = std::env::temp_dir().join(format!("ingestr-sips-{:016x}.jpg", xxh3_64(path.as_bytes())));
     let mut c = Command::new("/usr/bin/sips");
     c.args(["-s", "format", "jpeg", "-s", "formatOptions", "85", "-Z", &size.to_string(), path, "--out"]).arg(&tmp);
-    let ok = tools::quiet(&mut c).stdout(std::process::Stdio::null()).status().map(|s| s.success()).unwrap_or(false);
+    let ok = tools::output_within(&mut c, HELPER_LIMIT).is_some_and(|o| o.status.success());
     let r = if ok { std::fs::read(&tmp).ok() } else { None };
     let _ = std::fs::remove_file(&tmp);
     r
@@ -321,7 +324,8 @@ fn os_thumb(path: &str) -> Option<Vec<u8>> {
         let _ = std::fs::create_dir_all(&tmp);
         let mut c = Command::new("/usr/bin/qlmanage");
         c.args(["-t", "-s", &THUMB_SIZE.to_string(), "-o"]).arg(&tmp).arg(path);
-        let _ = tools::quiet(&mut c).stdout(std::process::Stdio::null()).status();
+        // QuickLook can hang for good on a damaged file: give it a fixed time.
+        let _ = tools::output_within(&mut c, HELPER_LIMIT);
         let name = Path::new(path).file_name()?.to_string_lossy().to_string();
         let png = tmp.join(format!("{name}.png"));
         let r = image::open(&png).ok().and_then(|i| encode(i.to_rgb8(), 1));
@@ -336,7 +340,7 @@ fn os_thumb(path: &str) -> Option<Vec<u8>> {
     c.args(["-hide_banner", "-loglevel", "error", "-i", path, "-frames:v", "1", "-vf"])
         .arg(format!("scale='min({s},iw)':'min({s},ih)':force_original_aspect_ratio=decrease", s = THUMB_SIZE))
         .args(["-q:v", "5", "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1"]);
-    let o = tools::quiet(&mut c).output().ok()?;
+    let o = tools::output_within(&mut c, HELPER_LIMIT)?;
     (o.stdout.len() > 100).then_some(o.stdout)
 }
 

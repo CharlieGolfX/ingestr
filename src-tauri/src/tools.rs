@@ -95,3 +95,48 @@ pub fn quiet(cmd: &mut Command) -> &mut Command {
     }
     cmd
 }
+
+/// Run a helper program with a time limit. A helper that hangs (QuickLook on a damaged raw
+/// file, ffmpeg on a truncated clip, a stalled network file) is killed together with any
+/// child processes it started, instead of blocking a thumbnail worker forever.
+/// Returns None if it couldn't start or ran out of time. stdout is captured; stdin/stderr
+/// are as set by [`quiet`].
+pub fn output_within(cmd: &mut Command, limit: std::time::Duration) -> Option<std::process::Output> {
+    use std::io::Read;
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0); // own group, so the whole tree can be killed
+    }
+    let mut child = quiet(cmd).stdout(Stdio::piped()).spawn().ok()?;
+    let mut out = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = out.read_to_end(&mut buf);
+        buf
+    });
+    let t0 = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break Some(s),
+            Ok(None) if t0.elapsed() < limit => std::thread::sleep(std::time::Duration::from_millis(15)),
+            _ => break None,
+        }
+    };
+    let Some(status) = status else {
+        kill_tree(&mut child);
+        let _ = reader.join();
+        return None;
+    };
+    let stdout = reader.join().unwrap_or_default();
+    Some(std::process::Output { status, stdout, stderr: Vec::new() })
+}
+
+fn kill_tree(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(-(child.id() as i32), libc::SIGKILL);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}

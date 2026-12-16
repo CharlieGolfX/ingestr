@@ -1,6 +1,9 @@
 //! Video and audio metadata: native MP4/MOV box parsing and WAV/BWF chunk parsing,
 //! with ffprobe as a fallback for everything else (MXF, MTS, MKV, ...).
 
+/// Longest ffprobe/ffmpeg may take to read metadata or a waveform.
+const LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
+
 use crate::raw::{read_at, read_vec};
 use crate::tools;
 use serde::Serialize;
@@ -293,7 +296,7 @@ pub fn ffmpeg_peaks(path: &str, buckets: usize) -> Vec<f32> {
     let Some(ff) = tools::ffmpeg() else { return vec![] };
     let mut c = Command::new(ff);
     c.args(["-hide_banner", "-loglevel", "error", "-i", path, "-vn", "-ac", "1", "-ar", "4000", "-f", "s16le", "-"]);
-    let Ok(o) = tools::quiet(&mut c).output() else { return vec![] };
+    let Some(o) = tools::output_within(&mut c, LIMIT) else { return vec![] };
     let s: Vec<i16> = o.stdout.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
     if s.is_empty() {
         return vec![];
@@ -315,7 +318,7 @@ pub fn ffprobe_meta(path: &str) -> Option<AvMeta> {
         "format=duration:format_tags=timecode:stream=codec_type,codec_name,profile,width,height,avg_frame_rate,r_frame_rate,sample_rate,channels,bits_per_raw_sample:stream_tags=timecode",
         path,
     ]);
-    let o = tools::quiet(&mut c).output().ok()?;
+    let o = tools::output_within(&mut c, LIMIT)?;
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).ok()?;
     let mut m = AvMeta::default();
     m.duration = v["format"]["duration"].as_str().and_then(|s| s.parse().ok());
@@ -361,7 +364,7 @@ pub fn video_codec_ffprobe(path: &str) -> Option<String> {
     let fp = tools::ffprobe()?;
     let mut c = Command::new(fp);
     c.args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name", "-of", "csv=p=0", path]);
-    let o = tools::quiet(&mut c).output().ok()?;
+    let o = tools::output_within(&mut c, LIMIT)?;
     let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
     if s.is_empty() {
         None

@@ -4,7 +4,7 @@
 //!   cargo run --release --example ingestr-tool -- thumbs <dir> <outdir>
 //!   cargo run --release --example ingestr-tool -- ingest <src> <dest> [dest2 ...] [--verify none|size|hash] [--hash xxh64|xxh3|md5|sha1] [--parallel N]
 
-use ingestr_lib::{history, ingest, media, preview, raw, scan};
+use ingestr_lib::{history, ingest, media, mhl, preview, raw, scan, volumes};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::Instant;
@@ -24,6 +24,33 @@ fn main() {
                 println!("folder {:<30} media={} bytes={}", d.rel, d.media, d.bytes);
             }
             println!("{} files in {} ms", r.files.len(), r.millis);
+        }
+        Some("volumes") => {
+            for v in volumes::list() {
+                println!("{:<10} {:<20} {:<28} fs={:<6} ejectable={} hint={:?}", v.kind, v.name, v.mount, v.fs, v.ejectable, v.hint);
+            }
+        }
+        Some("verify") => {
+            let r = mhl::verify(std::path::Path::new(&args[1]), |_| {}).unwrap();
+            println!(
+                "{} ({}): {} files, ok={} changed={} missing={} unsupported={}",
+                r.list,
+                r.kind,
+                r.files_total,
+                r.ok,
+                r.changed.len(),
+                r.missing.len(),
+                r.unsupported
+            );
+            for c in &r.changed {
+                println!("CHANGED {c:?}");
+            }
+            for m in &r.missing {
+                println!("MISSING {m:?}");
+            }
+            if !r.changed.is_empty() || !r.missing.is_empty() {
+                std::process::exit(2);
+            }
         }
         Some("thumbs") => {
             let r = scan::scan(&args[1], "", true).unwrap();
@@ -127,6 +154,6 @@ fn main() {
             println!("{done}");
             println!("{:.2} GB to {} destination(s) in {:.2}s = {:.0} MB/s source throughput", total as f64 / 1e9, dests.len(), s, total as f64 / 1e6 / s);
         }
-        _ => eprintln!("usage: ingestr-tool scan|thumbs|ingest ..."),
+        _ => eprintln!("usage: ingestr-tool scan|volumes|verify|thumbs|ingest ..."),
     }
 }

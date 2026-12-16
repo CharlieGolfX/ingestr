@@ -88,8 +88,14 @@ pub fn scan(root: &str, rel: &str, recursive: bool) -> Result<ScanResult, String
         let Ok(md) = e.metadata() else { continue };
         let ext = media::ext_of(&name);
         let mut kind = media::classify(&ext);
-        if kind == Kind::Photo && e.path().parent().and_then(|p| p.file_name()).map(|n| n.eq_ignore_ascii_case("THMNL")).unwrap_or(false) {
-            kind = Kind::Sidecar; // Sony clip thumbnails
+        // Clip thumbnails the camera keeps for its own playback (Sony XAVC/XDCAM "THMBNL",
+        // some models "THMNL") travel with their clip instead of showing up as photos.
+        let in_thumb_dir = e.path().parent().and_then(|p| p.file_name()).map(|n| {
+            let n = n.to_string_lossy();
+            n.eq_ignore_ascii_case("THMBNL") || n.eq_ignore_ascii_case("THMNL")
+        });
+        if kind == Kind::Photo && in_thumb_dir.unwrap_or(false) {
+            kind = Kind::Sidecar;
         }
         let mtime = md.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64).unwrap_or(0);
         let rel = e.path().strip_prefix(rootp).unwrap_or(e.path()).to_string_lossy().replace('\\', "/");
@@ -132,7 +138,7 @@ pub fn scan(root: &str, rel: &str, recursive: bool) -> Result<ScanResult, String
             let base = &stem[..stem.len() - 3];
             target = by_key.get(&(dir.clone(), base.to_string())).copied();
             if target.is_none() {
-                // Sony thumbnails live in a sibling THMNL folder
+                // Sony thumbnails live in a sibling THMBNL folder (…/M4ROOT/THMBNL/C0001T01.JPG)
                 let sib = Path::new(&dir).parent().map(|p| p.join("CLIP").to_string_lossy().replace('\\', "/")).unwrap_or_default();
                 target = by_key.get(&(sib, base.to_string())).copied();
             }
