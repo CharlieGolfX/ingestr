@@ -23,6 +23,8 @@ export interface FileEntry {
   mtime: number;
   kind: Kind;
   ingested: boolean;
+  /** verified copies from the ingest history that are still there (or on an unplugged drive) */
+  copies: number;
   sidecars: string[];
   sidecar_bytes: number;
   pair: string | null;
@@ -115,6 +117,16 @@ export interface FileEvent {
   notes?: string[];
 }
 
+export interface HistoryHit {
+  name: string;
+  size: number;
+  /** capture time, seconds */
+  mtime: number;
+  hash: string;
+  ingested_at: string;
+  copies: { path: string; verified: boolean; state: "present" | "missing" | "changed" | "offline" }[];
+}
+
 export interface DoneEvent {
   job_id: string;
   ok: number;
@@ -138,6 +150,8 @@ export interface IngestRequest {
   hash: "xxh64" | "xxh3" | "md5" | "sha1";
   parallel: number;
   skip_existing: boolean;
+  /** compare files already at the destination by checksum instead of size + date */
+  check_existing?: boolean;
   mhl: boolean;
   mhl_format: "asc" | "classic" | "both";
   report_rel: string;
@@ -196,6 +210,8 @@ export const api = {
   installUpdate: () => invoke<void>("install_update"),
   setFfmpeg: (path: string | null) =>
     invoke<{ ffmpeg: string | null; ffprobe: string | null; platform: string; updates: boolean }>("set_ffmpeg", { path }),
+  readRatings: (paths: string[]) => invoke<Record<string, number>>("read_ratings", { paths }),
+  searchHistory: (query: string, limit?: number) => invoke<HistoryHit[]>("search_history", { query, limit }),
   cancelIngest: (jobId: string) => invoke<void>("cancel_ingest", { jobId }),
   pauseIngest: (jobId: string, paused: boolean) => invoke<void>("pause_ingest", { jobId, paused }),
   eject: (mount: string) => invoke<void>("eject", { mount }),

@@ -66,6 +66,10 @@ export interface Settings {
   lastFolders: Record<string, string>;
   /** drives/folders the user asked to treat like camera cards (scan whole, select new, auto-ingest) */
   cardSources: string[];
+  /** verified copies every file on a card needs before it shows as safe to format */
+  safeCopies: number;
+  /** re-ingest: compare files already at the destination by checksum, not size + date */
+  checkExisting: boolean;
   /** size limit of the thumbnail/preview cache, bytes */
   cacheLimit: number;
   /** ffmpeg chosen in Settings; "" = find it automatically */
@@ -105,6 +109,8 @@ const DEFAULTS: Settings = {
   lastFolders: {},
   cardSources: [],
   cacheLimit: 2_000_000_000,
+  safeCopies: 2,
+  checkExisting: false,
   ffmpegPath: "",
   sources: [],
   tile: 176,
@@ -183,6 +189,8 @@ export const ui = $state({
   onlyNew: false,
   /** show the selected files from every visited folder instead of the current folder */
   showSelected: false,
+  /** "Where is this clip?" history search */
+  history: { open: false, query: "" },
   /** set to ask Settings to check for updates right away (menu item) */
   checkUpdates: 0,
   /** folder history of the current source for back/forward */
@@ -221,19 +229,140 @@ export interface Rating {
   stars: number; // 0-5
   flag: "pick" | "reject" | null;
 }
-/** Star ratings and pick/reject flags given before ingest, by file path (this session). */
+/** Star ratings and pick/reject flags given in Ingestr, by file path. */
 export const ratings = new SvelteMap<string, Rating>();
+/** Ratings found in the files on the card (set in the camera or by another app), by path; -1 = rejected. */
+export const cameraRatings = new SvelteMap<string, number>();
 
+const NO_RATING: Rating = { stars: 0, flag: null };
+const fromCamera = (n: number): Rating => (n < 0 ? { stars: 0, flag: "reject" } : { stars: n, flag: null });
+
+/** The rating shown and used: a change made in Ingestr wins over the one from the camera. */
 export function ratingOf(path: string): Rating {
-  return ratings.get(path) ?? { stars: 0, flag: null };
+  const own = ratings.get(path);
+  if (own) return own;
+  const cam = cameraRatings.get(path);
+  return cam ? fromCamera(cam) : NO_RATING;
+}
+
+// Ratings are remembered between sessions by file identity (name, size, capture time), so a
+// card re-inserted tomorrow shows the same picks. Camera ratings found are cached the same way
+// (0 = looked, none), so a card isn't read again for them.
+const RATINGS_KEY = "ingestr.ratings.v1";
+const RATINGS_MAX = 50_000;
+type Remembered = { own: Record<string, Rating>; cam: Record<string, number> };
+const remembered: Remembered = (() => {
+  try {
+    const r = JSON.parse(localStorage.getItem(RATINGS_KEY) || "{}");
+    return { own: r.own ?? {}, cam: r.cam ?? {} };
+  } catch {
+    return { own: {}, cam: {} };
+  }
+})();
+let saveTimer: ReturnType<typeof setTimeout> | undefined;
+function saveRatings() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    // keep the newest entries (objects keep insertion order; changed entries are re-inserted)
+    for (const k of ["own", "cam"] as const) {
+      const keys = Object.keys(remembered[k]);
+      for (const old of keys.slice(0, Math.max(0, keys.length - RATINGS_MAX))) delete remembered[k][old];
+    }
+    try {
+      localStorage.setItem(RATINGS_KEY, JSON.stringify(remembered));
+    } catch {
+      /* storage full: ratings still work for this session */
+    }
+  }, 400);
+}
+export function forgetRatings() {
+  remembered.own = {};
+  remembered.cam = {};
+  ratings.clear();
+  localStorage.removeItem(RATINGS_KEY);
+}
+
+export const fileKey = (f: { name: string; size: number; mtime: number }) => `${f.name}|${f.size}|${Math.round(f.mtime / 1000)}`;
+const keyByPath = new Map<string, string>();
+/** Files whose camera rating has been looked for (this session). */
+const cameraLooked = new Set<string>();
+const RATED_KINDS = new Set(["raw", "photo", "video"]);
+
+/** A scan arrived: bring back remembered ratings and look for camera ratings in the background. */
+export function adoptScan(files: FileEntry[]) {
+  const toRead: string[] = [];
+  for (const f of files) {
+    if (!RATED_KINDS.has(f.kind)) continue;
+    const k = fileKey(f);
+    keyByPath.set(f.path, k);
+    const own = remembered.own[k];
+    if (own && !ratings.has(f.path)) ratings.set(f.path, own);
+    const cam = remembered.cam[k];
+    if (cam !== undefined) {
+      cameraLooked.add(f.path);
+      if (cam) cameraRatings.set(f.path, cam);
+    } else if (!cameraLooked.has(f.path)) toRead.push(f.path);
+  }
+  if (toRead.length) queueCameraRatings(toRead);
+}
+
+let ratingQueue: string[] = [];
+let ratingWorker: Promise<void> | null = null;
+function queueCameraRatings(paths: string[]) {
+  ratingQueue.push(...paths);
+  ratingWorker ??= (async () => {
+    while (ratingQueue.length) {
+      await readCameraRatings(ratingQueue.splice(0, 100));
+    }
+    ratingWorker = null;
+  })();
+}
+
+async function readCameraRatings(paths: string[]) {
+  paths = paths.filter((p) => !cameraLooked.has(p));
+  if (!paths.length) return;
+  let found: Record<string, number> = {};
+  try {
+    found = await api.readRatings(paths);
+  } catch {
+    return; // card gone: try again next time it's opened
+  }
+  for (const p of paths) {
+    cameraLooked.add(p);
+    const n = found[p] ?? 0;
+    if (n) cameraRatings.set(p, n);
+    const k = keyByPath.get(p);
+    if (k) {
+      delete remembered.cam[k];
+      remembered.cam[k] = n;
+    }
+  }
+  saveRatings();
+}
+
+/** Make sure camera ratings of these files are known (before writing sidecars). */
+export async function ensureCameraRatings(files: FileEntry[]) {
+  const missing = files.filter((f) => RATED_KINDS.has(f.kind) && !cameraLooked.has(f.path));
+  if (!missing.length) return;
+  for (const f of missing) keyByPath.set(f.path, fileKey(f));
+  for (let i = 0; i < missing.length; i += 200) await readCameraRatings(missing.slice(i, i + 200).map((f) => f.path));
 }
 
 function setRating(paths: string[], change: Partial<Rating>) {
   for (const p of paths) {
     const r = { ...ratingOf(p), ...change };
-    if (!r.stars && !r.flag) ratings.delete(p);
+    const cam = cameraRatings.get(p);
+    const same = cam ? JSON.stringify(fromCamera(cam)) === JSON.stringify(r) : !r.stars && !r.flag;
+    // back to what the camera said (or nothing): no change of our own to remember
+    if (same) ratings.delete(p);
     else ratings.set(p, r);
+    const k = keyByPath.get(p);
+    if (k) {
+      delete remembered.own[k];
+      if (!same) remembered.own[k] = r;
+    }
   }
+  saveRatings();
 }
 export const rate = (paths: string[], stars: number) => setRating(paths, { stars });
 export const flag = (paths: string[], f: Rating["flag"]) => setRating(paths, { flag: f });
@@ -504,6 +633,7 @@ async function loadCurrent(rescan = false) {
   try {
     const r = await api.scan(path, rel, recursive);
     scans[key] = r;
+    adoptScan(r.files);
     // Only whole cards get "new" pre-selected; browsing a drive should not select anything.
     if (recursive && stillHere() && settings.selectNewOnOpen && selection.size === 0) {
       for (const f of r.files) if (!f.ingested && matchesFilter(f, "media")) selection.add(f.path);
@@ -605,6 +735,7 @@ export async function ingestFiles(source: string, files: FileEntry[], opts: { au
     return false;
   }
   const p = buildPlan(files, source);
+  if (settings.writeRatingsXmp) await ensureCameraRatings(files);
   const xmp = settings.writeRatingsXmp ? ratingSidecars(files, p.files) : [];
   const id = crypto.randomUUID().slice(0, 8);
   const card = cardLabel(source);
@@ -622,6 +753,7 @@ export async function ingestFiles(source: string, files: FileEntry[], opts: { au
       hash: settings.hash,
       parallel: settings.parallel,
       skip_existing: settings.skipExisting,
+      check_existing: settings.checkExisting,
       mhl: settings.mhl,
       mhl_format: settings.mhlFormat,
       report_rel: p.reportRel,
@@ -659,7 +791,10 @@ export async function ingestFiles(source: string, files: FileEntry[], opts: { au
 export async function ingestNew(v: Volume, opts: { auto?: boolean } = {}) {
   let s = scans[v.mount];
   try {
-    if (!s || opts.auto) s = scans[v.mount] = await api.scan(v.mount, "", true);
+    if (!s || opts.auto) {
+      s = scans[v.mount] = await api.scan(v.mount, "", true);
+      adoptScan(s.files);
+    }
   } catch (e) {
     toast(`${v.name}: ${e}`, "error");
     return;
@@ -667,7 +802,7 @@ export async function ingestNew(v: Volume, opts: { auto?: boolean } = {}) {
   const fresh = s.files.filter((f) => !f.ingested && matchesFilter(f, "media"));
   if (!fresh.length) {
     toast(`${v.name}: nothing new to ingest`, "info");
-    if (opts.auto && settings.autoEject) ejectVolume(v);
+    if (opts.auto && settings.autoEject) ejectVolume(v, { auto: true });
     return;
   }
   if (await ingestFiles(v.mount, fresh, opts)) toast(`${opts.auto ? "Auto-ingesting" : "Ingesting"} ${fresh.length} new files from ${v.name}`, "info");
@@ -749,16 +884,24 @@ export async function discardPending(req: IngestRequest) {
  * Capture One read). Files that already have an XMP on the card keep it untouched.
  * Rejects are written as rating -1 (Lightroom/Bridge convention), picks as the label "Pick".
  */
+/**
+ * XMP sidecars to write at the destination, so ratings travel to Lightroom, Bridge, Capture
+ * One and others: for RAW files with any rating (from the camera or given here) and for videos
+ * rated here. An XMP copied from the card is updated in place (everything else in it is kept);
+ * JPEG, HEIF and video keep the rating the camera wrote inside the file, as they are copied byte for byte.
+ */
 export function ratingSidecars(files: FileEntry[], planned: { src: string; rel: string }[]) {
   const out: { rel: string; rating: number; label: string | null }[] = [];
+  const destOf = new Map(planned.map((x) => [x.src, x.rel]));
   for (const f of files) {
-    const r = ratings.get(f.path);
-    if (!r || f.kind !== "raw" || f.sidecars.some((s) => s.toLowerCase().endsWith(".xmp"))) continue;
-    const dest = planned.find((x) => x.src === f.path);
-    if (!dest) continue;
-    const dot = dest.rel.lastIndexOf(".");
+    const own = ratings.has(f.path);
+    if (!(f.kind === "raw" && (own || cameraRatings.has(f.path))) && !(f.kind === "video" && own)) continue;
+    const rel = destOf.get(f.path);
+    if (!rel) continue;
+    const r = ratingOf(f.path);
+    const dot = rel.lastIndexOf(".");
     out.push({
-      rel: (dot > dest.rel.lastIndexOf("/") ? dest.rel.slice(0, dot) : dest.rel) + ".xmp",
+      rel: (dot > rel.lastIndexOf("/") ? rel.slice(0, dot) : rel) + ".xmp",
       rating: r.flag === "reject" ? -1 : r.stars,
       label: r.flag === "pick" ? "Pick" : null,
     });
@@ -766,7 +909,53 @@ export function ratingSidecars(files: FileEntry[], planned: { src: string; rel: 
   return out;
 }
 
-export async function ejectVolume(v: Volume) {
+/** Ask a yes/no question in a native dialog (falls back to the browser's outside the app). */
+export async function askUser(message: string, o: { title?: string; ok?: string; cancel?: string; warning?: boolean } = {}): Promise<boolean> {
+  try {
+    const { ask } = await import("@tauri-apps/plugin-dialog");
+    return await ask(message, { title: o.title ?? "Ingestr", okLabel: o.ok, cancelLabel: o.cancel, kind: o.warning ? "warning" : "info" });
+  } catch {
+    return typeof confirm === "function" ? confirm(message) : false;
+  }
+}
+
+/** Media files (photos, raw, video, audio) count; sidecars travel with them. */
+const COUNTS_FOR_SAFETY = new Set(["raw", "photo", "video", "audio"]);
+
+export interface CardSafety {
+  /** media files on the card */
+  files: number;
+  /** files with fewer verified copies than needed */
+  short: number;
+  /** files never ingested at all */
+  fresh: number;
+  ready: boolean;
+  needed: number;
+}
+
+/**
+ * Whether every media file on a card has the required number of verified copies. Only for
+ * cards (whole-card scans); null when the card hasn't been scanned yet.
+ */
+export function cardSafety(mount: string): CardSafety | null {
+  const s = scans[mount];
+  if (!s || !s.recursive) return null;
+  const needed = Math.max(1, settings.safeCopies);
+  const media = s.files.filter((f) => COUNTS_FOR_SAFETY.has(f.kind));
+  const short = media.filter((f) => (f.copies ?? 0) < needed).length;
+  return { files: media.length, short, fresh: media.filter((f) => !f.ingested).length, ready: media.length > 0 && short === 0, needed };
+}
+
+function safetyWarning(v: Volume, c: CardSafety): string {
+  const what = c.fresh === c.short ? `${c.short} of ${c.files} files haven't been ingested` : `${c.short} of ${c.files} files don't have ${c.needed} verified ${c.needed === 1 ? "copy" : "copies"} yet${c.fresh ? ` (${c.fresh} not ingested at all)` : ""}`;
+  return `${v.name} isn't safe to format: ${what}.\n\nEjecting is fine, but don't format or reuse this card until they're backed up.`;
+}
+
+export async function ejectVolume(v: Volume, opts: { auto?: boolean } = {}) {
+  const c = isCard(v) ? cardSafety(v.mount) : null;
+  if (c && !c.ready && c.files && !opts.auto) {
+    if (!(await askUser(safetyWarning(v, c), { title: "Card not fully backed up", ok: "Eject Anyway", cancel: "Cancel", warning: true }))) return;
+  }
   try {
     await api.eject(v.mount);
     closeSource(v.mount);
@@ -856,6 +1045,9 @@ export async function boot() {
       case "verify":
         ui.verify = { open: true, path: "" };
         break;
+      case "history":
+        ui.history = { open: true, query: "" };
+        break;
       case "view-grid":
         settings.view = "grid";
         break;
@@ -908,6 +1100,16 @@ export async function boot() {
     j.done = d;
     j.status = d.cancelled ? "cancelled" : d.failed ? "failed" : "done";
     refreshDestInfo();
+    // copy counts changed: rescan the card (only reads files that were just ingested)
+    if (isRecursive(j.sourceRoot) && scans[j.sourceRoot]) {
+      api
+        .scan(j.sourceRoot, "", true)
+        .then((s) => {
+          scans[j.sourceRoot] = s;
+          adoptScan(s.files);
+        })
+        .catch(() => {});
+    }
     const rate = d.seconds > 0 ? speed(d.bytes / d.seconds) : "";
     if (j.status === "done") {
       const msg = `${d.ok} files${d.skipped ? `, ${d.skipped} already there` : ""} · ${bytes(d.bytes)} · ${rate}`;
@@ -916,7 +1118,7 @@ export async function boot() {
       afterIngest(j, d);
       if (settings.autoEject && j.mount && !ui.jobs.some((o) => o.status === "running" && o.mount === j.mount)) {
         const v = ui.volumes.find((v) => v.mount === j.mount);
-        if (v) ejectVolume(v);
+        if (v) ejectVolume(v, { auto: true });
       }
     } else if (j.status === "failed") {
       toast(`${j.label}: ${d.failed} file(s) failed — see Activity`, "error", 10000);

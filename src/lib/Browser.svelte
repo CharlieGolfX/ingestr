@@ -5,7 +5,7 @@
   import { open } from "@tauri-apps/plugin-dialog";
   import { thumbUrl, type FileEntry } from "./api";
   import { bytes, dateTime, shortDateTime } from "./format";
-  import { counts, currentScan, currentVolume, flag, goBack, goForward, goUp, isRecursive, matchesFilter, openFolder as showFolder, openSource, rate, ratingOf, rescan, selectedFiles, selectionFolders, selection, setTreatAsCard, settings, sourceName, startIngest, ui, visibleFiles, type Filter } from "./store.svelte";
+  import { cameraRatings, cardSafety, counts, ratings, currentScan, currentVolume, flag, goBack, goForward, goUp, isRecursive, matchesFilter, openFolder as showFolder, openSource, rate, ratingOf, rescan, selectedFiles, selectionFolders, selection, setTreatAsCard, settings, sourceName, startIngest, ui, visibleFiles, type Filter } from "./store.svelte";
 
   const files = $derived(visibleFiles());
   const scan = $derived(currentScan());
@@ -85,8 +85,8 @@
       f.name,
       KIND_NAME[f.kind] ?? "file",
       bytes(f.size),
-      f.ingested ? "already ingested" : "new",
-      r.stars ? `${r.stars} star${r.stars > 1 ? "s" : ""}` : "",
+      f.ingested ? `already ingested, ${copiesText(f.copies)}` : "new",
+      r.stars ? `${r.stars} star${r.stars > 1 ? "s" : ""}${fromCam(f.path) ? " (set in camera)" : ""}` : "",
       r.flag === "pick" ? "pick" : r.flag === "reject" ? "rejected" : "",
     ]
       .filter(Boolean)
@@ -159,7 +159,7 @@
     if (t && t.tagName === "BUTTON" && (e.key === " " || e.key === "Enter")) return;
     const mod = e.metaKey || e.ctrlKey;
     if (ui.viewer) return; // viewer handles its own keys
-    if (ui.showSettings || ui.verify.open) return; // a dialog is open
+    if (ui.showSettings || ui.verify.open || ui.history.open) return; // a dialog is open
     // ⌥1-5 / Alt+1-5: type filters. Checked by physical key: Alt changes e.key on macOS.
     if (e.altKey && !mod && /^Digit[1-5]$/.test(e.code)) {
       ui.filter = (["media", "photo", "video", "audio", "other"] as Filter[])[+e.code.slice(5) - 1];
@@ -285,6 +285,10 @@
     other: all.filter((f) => matchesFilter(f, "other")).length,
   });
   const sel = $derived(counts(selectedFiles()));
+  const safety = $derived(ui.source && isRecursive(ui.source) ? cardSafety(ui.source) : null);
+  /** the rating shown is the one from the camera (not changed here) */
+  const fromCam = (p: string) => cameraRatings.has(p) && !ratings.has(p);
+  const copiesText = (n: number) => (n === 1 ? "1 verified copy" : `${n} verified copies`);
   const selFolders = $derived(selectionFolders().length);
   /** Breadcrumb for folder-by-folder browsing: [{ name, rel }] from the source root down. */
   const crumbs = $derived(
@@ -333,6 +337,13 @@
           <span class="src">{sourceName(ui.source)}</span>
         {/if}
         {#if vol?.hint}<span class="hint">{vol.hint}</span>{/if}
+        {#if safety && safety.files}
+          {#if safety.ready}
+            <span class="safe ok" title="Every photo, video and audio file on this card has {safety.needed} or more checksum-verified copies that are still in place (or on a drive that isn't connected)."><Icon name="check" size={11} stroke={2.6} /> Safe to format</span>
+          {:else}
+            <span class="safe warn" title="Needs {safety.needed} verified {safety.needed === 1 ? 'copy' : 'copies'} of every media file (Settings › Cards & automation). {safety.fresh} not ingested yet.">{safety.short} of {safety.files} not backed up</span>
+          {/if}
+        {/if}
         {#if vol?.kind !== "camera"}
           <label class="card-toggle nodrag" title="Scan everything at once and treat it like a camera card: new files are pre-selected and it can auto-ingest. Use for camera SSDs and recorders, not big drives.">
             <button class="switch" role="switch" aria-checked={isRecursive(ui.source)} class:on={isRecursive(ui.source)} onclick={() => ui.source && setTreatAsCard(ui.source, !isRecursive(ui.source))} aria-label="Treat as card"></button>
@@ -464,9 +475,9 @@
                 {/if}
                 <span class="ext {f.kind}">{f.ext.toUpperCase() || "—"}</span>
                 {#if f.pair}<span class="pair" title="Paired with {f.pair}">+{f.pair.split(".").pop()?.toUpperCase()}</span>{/if}
-                {#if f.ingested}<span class="done" title="Already ingested"><Icon name="check" size={11} stroke={2.4} /></span>{/if}
+                {#if f.ingested}<span class="done" class:short={f.copies < settings.safeCopies} title="Already ingested · {copiesText(f.copies)}"><Icon name="check" size={11} stroke={2.4} /></span>{/if}
                 {#if ratingOf(f.path).flag === "reject"}<span class="flag reject" title="Rejected (X)">✕</span>{:else if ratingOf(f.path).flag === "pick"}<span class="flag pick" title="Pick (P)">⚑</span>{/if}
-                {#if ratingOf(f.path).stars}<span class="stars" title="{ratingOf(f.path).stars} stars">{"★".repeat(ratingOf(f.path).stars)}</span>{/if}
+                {#if ratingOf(f.path).stars}<span class="stars" class:cam={fromCam(f.path)} title="{ratingOf(f.path).stars} stars{fromCam(f.path) ? ', set in the camera' : ''}">{"★".repeat(ratingOf(f.path).stars)}</span>{/if}
                 <button class="check" onclick={(e) => toggle(e, f, i)} aria-label="Toggle selection" tabindex="-1">
                   {#if selection.has(f.path)}<Icon name="check" size={12} stroke={2.6} />{/if}
                 </button>
@@ -499,14 +510,14 @@
                 <span class="kind {f.kind}"><Icon name={kindIcon(f.kind)} size={13} /></span>
                 <span class="nm">{f.name}</span>
                 {#if ratingOf(f.path).flag === "pick"}<span class="flag-l pick">⚑</span>{:else if ratingOf(f.path).flag === "reject"}<span class="flag-l reject">✕</span>{/if}
-                {#if ratingOf(f.path).stars}<span class="stars-l">{"★".repeat(ratingOf(f.path).stars)}</span>{/if}
+                {#if ratingOf(f.path).stars}<span class="stars-l" title={fromCam(f.path) ? "Set in the camera" : undefined}>{"★".repeat(ratingOf(f.path).stars)}</span>{/if}
                 {#if f.sidecars.length}<span class="side" title={f.sidecars.map((s) => s.split(/[\\/]/).pop()).join(", ")}>+{f.sidecars.length}</span>{/if}
               </span>
               <span class="c-type">{f.ext.toUpperCase()}</span>
               <span class="c-size">{bytes(f.size)}</span>
               <span class="c-date">{dateTime(f.mtime)}</span>
               <span class="c-dir">{f.rel.includes("/") ? f.rel.slice(0, f.rel.lastIndexOf("/")) : "/"}</span>
-              <span class="c-st">{#if f.ingested}<span class="ok">✓ Ingested</span>{:else}<span class="new">New</span>{/if}</span>
+              <span class="c-st">{#if f.ingested}<span class={f.copies >= settings.safeCopies ? "ok" : "short"} title={copiesText(f.copies)}>✓ {f.copies} {f.copies === 1 ? "copy" : "copies"}</span>{:else}<span class="new">New</span>{/if}</span>
             </div>
           {/if}
         {/each}
@@ -619,6 +630,36 @@
     color: var(--err);
   }
   .stars-l {
+    color: var(--accent);
+  }
+  .safe {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 1px 8px;
+    border-radius: 9px;
+    white-space: nowrap;
+  }
+  .safe.ok {
+    color: var(--ok);
+    background: var(--ok-soft);
+  }
+  .safe.warn {
+    color: var(--accent);
+    background: var(--accent-soft);
+  }
+  .stars.cam::after {
+    content: " ◉";
+    font-size: 8px;
+    vertical-align: 2px;
+    opacity: 0.8;
+  }
+  .done.short {
+    background: var(--accent) !important;
+  }
+  .c-st .short {
     color: var(--accent);
   }
   .nav {
@@ -786,6 +827,7 @@
   }
   @container (max-width: 760px) {
     .card-toggle .lbl,
+    .safe,
     .hint {
       display: none;
     }

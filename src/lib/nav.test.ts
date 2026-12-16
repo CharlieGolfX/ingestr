@@ -11,7 +11,7 @@ vi.mock("./api", async (orig) => {
       scan: async (path: string, rel = "", recursive = true): Promise<ScanResult> => {
         scanned.push({ path, rel, recursive });
         const name = `${rel ? rel.split("/").pop() : "root"}.jpg`;
-        const f: FileEntry = { path: `${path}/${rel ? rel + "/" : ""}${name}`, rel: `${rel ? rel + "/" : ""}${name}`, name, ext: "jpg", size: 1, mtime: 0, kind: "photo", ingested: false, sidecars: [], sidecar_bytes: 0, pair: null };
+        const f: FileEntry = { path: `${path}/${rel ? rel + "/" : ""}${name}`, rel: `${rel ? rel + "/" : ""}${name}`, name, ext: "jpg", size: 1, mtime: 0, kind: "photo", ingested: false, copies: 0, sidecars: [], sidecar_bytes: 0, pair: null };
         return { root: path, rel, recursive, files: [f], folders: [], millis: 0 };
       },
       clearPrefetch: async () => {},

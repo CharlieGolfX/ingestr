@@ -15,6 +15,7 @@ function file(rel: string, extra: Partial<FileEntry> = {}): FileEntry {
     mtime: shoot,
     kind: "video",
     ingested: false,
+    copies: 0,
     sidecars: [],
     sidecar_bytes: 0,
     pair: null,

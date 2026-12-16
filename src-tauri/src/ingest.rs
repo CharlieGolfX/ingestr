@@ -67,6 +67,10 @@ pub struct IngestRequest {
     pub hash: String,
     pub parallel: usize,
     pub skip_existing: bool,
+    /// with skip_existing: read files already at the destination and compare them with the
+    /// source by checksum instead of trusting size + date (finds silent damage; slower)
+    #[serde(default)]
+    pub check_existing: bool,
     pub mhl: bool,
     /// "asc" (ASC MHL v2) | "classic" (MHL v1.1) | "both"
     #[serde(default = "default_mhl_format")]
@@ -97,16 +101,33 @@ pub fn xmp_packet(x: &XmpRating) -> String {
     )
 }
 
-/// Create the rating sidecars next to files that made it to each destination. An XMP that
-/// already exists there is never overwritten.
-fn write_rating_sidecars(req: &IngestRequest) {
-    for root in &req.destinations {
+/// Write the ratings into XMP sidecars next to the files at each destination. A sidecar that
+/// is already there (copied from the card, or from an earlier ingest) keeps everything it says
+/// except xmp:Rating / xmp:Label; its report row is updated so the MHL matches what's on disk.
+fn write_rating_sidecars(req: &IngestRequest, report: &Mutex<Vec<ReportRow>>) {
+    for (di, root) in req.destinations.iter().enumerate() {
         for x in &req.xmp {
             let p = join_rel(root, &x.rel);
-            if p.exists() || !p.parent().is_some_and(|d| d.is_dir()) {
+            if !p.parent().is_some_and(|d| d.is_dir()) {
                 continue;
             }
-            let _ = std::fs::write(&p, xmp_packet(x));
+            if p.exists() {
+                let Ok(doc) = std::fs::read_to_string(&p) else { continue };
+                let Some(new) = crate::ratings::merge_xmp(&doc, x.rating, x.label.as_deref()) else { continue };
+                if std::fs::write(&p, new).is_err() {
+                    continue;
+                }
+                if let Some(row) = report.lock().iter_mut().find(|r| r.dest_root == di && r.path == p) {
+                    if let Ok(md) = std::fs::metadata(&p) {
+                        row.size = md.len();
+                    }
+                    if let Ok(h) = crate::hashing::hash_file(&p, &req.hash, |_| true) {
+                        row.hash = h;
+                    }
+                }
+            } else if x.rating != 0 || x.label.is_some() {
+                let _ = std::fs::write(&p, xmp_packet(x));
+            }
         }
     }
 }
@@ -536,6 +557,8 @@ struct FileState {
     dests: Mutex<Vec<String>>,
     skipped_all: AtomicBool,
     notes: Mutex<Vec<String>>,
+    /// where this file now is on each destination, and whether that copy is checksum-verified
+    placed: Mutex<Vec<(String, bool)>>,
 }
 
 struct VerifyTask {
@@ -675,11 +698,12 @@ fn run(app: Emit, req: IngestRequest, sh: Arc<Shared>, sizes: Vec<u64>, total: u
                 dests: Mutex::new(vec![]),
                 skipped_all: AtomicBool::new(true),
                 notes: Mutex::new(Vec::new()),
+                placed: Mutex::new(Vec::new()),
             })
             .collect(),
     );
     let report: Arc<Mutex<Vec<ReportRow>>> = Arc::new(Mutex::new(Vec::new()));
-    let history_rows: Arc<Mutex<Vec<(String, u64, i64, String, String, Option<String>)>>> = Arc::new(Mutex::new(Vec::new()));
+    let history_rows: Arc<Mutex<Vec<history::Row>>> = Arc::new(Mutex::new(Vec::new()));
     let req = Arc::new(req);
 
     // --- progress ticker
@@ -759,7 +783,15 @@ fn run(app: Emit, req: IngestRequest, sh: Arc<Shared>, sizes: Vec<u64>, total: u
                     if let Ok(md) = std::fs::metadata(&f.src) {
                         let mt = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
                         let name = Path::new(&f.src).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                        hist.lock().push((name, md.len(), mt, hash.clone(), req.destinations.join(" | "), history::fingerprint(Path::new(&f.src))));
+                        hist.lock().push(history::Row {
+                            name,
+                            size: md.len(),
+                            mtime: mt,
+                            hash: hash.clone(),
+                            destinations: req.destinations.join(" | "),
+                            fingerprint: history::fingerprint(Path::new(&f.src)),
+                            copies: st.placed.lock().clone(),
+                        });
                     }
                 }
                 send(&app, "ingest-file",
@@ -803,7 +835,7 @@ fn run(app: Emit, req: IngestRequest, sh: Arc<Shared>, sizes: Vec<u64>, total: u
                         }
                     }
                 };
-                let r = settle(&states[t.index], r, &t.fin);
+                let r = settle(&states[t.index], r, &t.fin, true);
                 if !matches!(r, Ok(None)) {
                     rep.lock().push(ReportRow {
                         dest_root: di,
@@ -850,8 +882,27 @@ fn run(app: Emit, req: IngestRequest, sh: Arc<Shared>, sizes: Vec<u64>, total: u
                 if let Ok(m) = std::fs::metadata(&fin_path) {
                     let same = m.len() == ssize && (secs(m.modified().unwrap_or(std::time::UNIX_EPOCH)) - secs(smtime)).abs() <= 2;
                     if same && req.skip_existing {
-                        fin(i, Ok(None));
-                        continue;
+                        // Trust size + date, or (check_existing) prove it by checksum. A copy
+                        // that fails the check is replaced below like any damaged copy.
+                        let proven = if req.check_existing {
+                            let src_hash = states[i].hash.lock().clone();
+                            let src_hash = if src_hash.is_empty() {
+                                let h = crate::hashing::hash_file(src, &req.hash, |_| !sh.cancel.load(Relaxed)).unwrap_or_default();
+                                *states[i].hash.lock() = h.clone();
+                                h
+                            } else {
+                                src_hash
+                            };
+                            let dst_hash = crate::hashing::hash_file(&fin_path, &req.hash, |_| !sh.cancel.load(Relaxed)).unwrap_or_default();
+                            Some(!src_hash.is_empty() && src_hash == dst_hash)
+                        } else {
+                            None
+                        };
+                        if proven != Some(false) {
+                            states[i].placed.lock().push((fin_path.to_string_lossy().to_string(), proven == Some(true)));
+                            fin(i, Ok(None));
+                            continue;
+                        }
                     }
                     // Something else is there under this name. Copy and verify first; once the
                     // new copy is known good, `place` compares and decides whether to replace it
@@ -904,7 +955,7 @@ fn run(app: Emit, req: IngestRequest, sh: Arc<Shared>, sizes: Vec<u64>, total: u
                                         } else {
                                             place(&part, &fin_path, smtime, &hash, &req)
                                         };
-                                        let r = settle(&states[i], r, &fin_path);
+                                        let r = settle(&states[i], r, &fin_path, false);
                                         if !matches!(r, Ok(None)) {
                                             let path = r.as_ref().ok().and_then(|o| o.as_deref()).map(PathBuf::from).unwrap_or_else(|| fin_path.clone());
                                             rep.lock().push(ReportRow { dest_root: di, path, size: ssize, mtime: secs(smtime), hash: hash.clone(), status: if r.is_ok() { "copied".into() } else { "failed".into() } });
@@ -960,7 +1011,7 @@ fn run(app: Emit, req: IngestRequest, sh: Arc<Shared>, sizes: Vec<u64>, total: u
     history::get().record(&history_rows.lock());
     let cancelled = sh.cancel.load(Relaxed);
     if !cancelled {
-        write_rating_sidecars(&req);
+        write_rating_sidecars(&req, &report);
     }
     let mut reports = Vec::new();
     // The "Write MHL + CSV report" switch controls both files.
@@ -1080,16 +1131,26 @@ fn place(part: &Path, fin: &Path, mtime: std::time::SystemTime, hash: &str, req:
 
 /// Turn a placing outcome into what the completion handler expects (the final path, or None
 /// for "left as it was"), noting replacements and renames for the user.
-fn settle(st: &FileState, r: Result<Placed, String>, fin: &Path) -> Result<Option<String>, String> {
+/// `checksummed`: the new copy was verified against the source by checksum.
+fn settle(st: &FileState, r: Result<Placed, String>, fin: &Path, checksummed: bool) -> Result<Option<String>, String> {
     let shown = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let at = |p: &Path, verified: bool| st.placed.lock().push((p.to_string_lossy().to_string(), verified));
     match r? {
-        Placed::New => Ok(Some(fin.to_string_lossy().to_string())),
-        Placed::Identical => Ok(None),
+        Placed::New => {
+            at(fin, checksummed);
+            Ok(Some(fin.to_string_lossy().to_string()))
+        }
+        Placed::Identical => {
+            at(fin, true); // compared with the new, source-matching copy
+            Ok(None)
+        }
         Placed::Replaced(why) => {
             st.notes.lock().push(format!("Replaced {why} at {}", fin.display()));
+            at(fin, checksummed);
             Ok(Some(fin.to_string_lossy().to_string()))
         }
         Placed::Renamed(to) => {
+            at(&to, checksummed);
             st.notes.lock().push(format!("A different file named {} was already at {}; it was kept and this one saved as {}", shown(fin), fin.parent().map(|p| p.display().to_string()).unwrap_or_default(), shown(&to)));
             Ok(Some(to.to_string_lossy().to_string()))
         }

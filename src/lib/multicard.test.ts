@@ -23,7 +23,7 @@ vi.mock("./api", async (orig) => {
 });
 
 function file(root: string, name: string, ingested = false): FileEntry {
-  return { path: `${root}/${name}`, rel: name, name, ext: "mp4", size: 10, mtime: 0, kind: "video", ingested, sidecars: [], sidecar_bytes: 0, pair: null };
+  return { path: `${root}/${name}`, rel: name, name, ext: "mp4", size: 10, mtime: 0, kind: "video", ingested, copies: ingested ? 1 : 0, sidecars: [], sidecar_bytes: 0, pair: null };
 }
 
 const vol = (name: string): Volume => ({ id: `/Volumes/${name}`, name, mount: `/Volumes/${name}`, total: 1, free: 1, fs: "exfat", kind: "camera", hint: null, ejectable: true });

@@ -2,9 +2,11 @@
 //!
 //!   cargo run --release --example ingestr-tool -- scan <dir>
 //!   cargo run --release --example ingestr-tool -- thumbs <dir> <outdir>
-//!   cargo run --release --example ingestr-tool -- ingest <src> <dest> [dest2 ...] [--verify none|size|hash] [--hash xxh64|xxh3|md5|sha1] [--parallel N]
+//!   cargo run --release --example ingestr-tool -- ingest <src> <dest> [dest2 ...] [--verify none|size|hash] [--hash xxh64|xxh3|md5|sha1] [--parallel N] [--check-existing]
+//!   cargo run --release --example ingestr-tool -- ratings <dir>       (in-camera ratings)
+//!   cargo run --release --example ingestr-tool -- where <name>        (copies from the history)
 
-use ingestr_lib::{history, ingest, media, mhl, preview, raw, scan, volumes};
+use ingestr_lib::{history, ingest, media, mhl, preview, ratings, raw, scan, volumes};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::Instant;
@@ -18,7 +20,7 @@ fn main() {
         Some("scan") => {
             let r = scan::scan(&args[1], "", true).unwrap();
             for f in &r.files {
-                println!("{:8?} {:>12} {:<40} sidecars={} pair={:?} ingested={}", f.kind, f.size, f.rel, f.sidecars.len(), f.pair, f.ingested);
+                println!("{:8?} {:>12} {:<40} sidecars={} pair={:?} ingested={} copies={}", f.kind, f.size, f.rel, f.sidecars.len(), f.pair, f.ingested, f.copies);
             }
             for d in &r.folders {
                 println!("folder {:<30} media={} bytes={}", d.rel, d.media, d.bytes);
@@ -84,6 +86,7 @@ fn main() {
             let src = args[1].clone();
             let mut dests = Vec::new();
             let (mut verify, mut hash, mut parallel) = ("hash".to_string(), "xxh64".to_string(), 2usize);
+            let mut check_existing = false;
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
@@ -95,6 +98,7 @@ fn main() {
                         hash = args[i + 1].clone();
                         i += 1
                     }
+                    "--check-existing" => check_existing = true,
                     "--parallel" => {
                         parallel = args[i + 1].parse().unwrap();
                         i += 1
@@ -141,6 +145,7 @@ fn main() {
                     hash,
                     parallel,
                     skip_existing: true,
+                    check_existing,
                     mhl: true,
                     mhl_format: "asc".into(),
                     xmp: vec![],
@@ -154,6 +159,20 @@ fn main() {
             println!("{done}");
             println!("{:.2} GB to {} destination(s) in {:.2}s = {:.0} MB/s source throughput", total as f64 / 1e9, dests.len(), s, total as f64 / 1e6 / s);
         }
-        _ => eprintln!("usage: ingestr-tool scan|volumes|verify|thumbs|ingest ..."),
+        Some("ratings") => {
+            let r = scan::scan(&args[1], "", true).unwrap();
+            for f in &r.files {
+                println!("{:<40} {:?}", f.rel, ratings::read(std::path::Path::new(&f.path)));
+            }
+        }
+        Some("where") => {
+            for h in history::get().search(&args[1], 50) {
+                println!("{} ({} bytes, ingested {})", h.name, h.size, h.ingested_at);
+                for c in &h.copies {
+                    println!("  {:<8} verified={:<5} {}", c.state, c.verified, c.path);
+                }
+            }
+        }
+        _ => eprintln!("usage: ingestr-tool scan|volumes|verify|thumbs|ingest|ratings|where ..."),
     }
 }

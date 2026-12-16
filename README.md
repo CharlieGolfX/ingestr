@@ -58,6 +58,16 @@ How:
   MHL (from Ingestr or other tools) or Ingestr CSV, listing changed and missing files.
 - An ingest history (name + size + time, confirmed by a content fingerprint) marks files
   as *ingested before* on any card, any day. *Select new* only picks what is missing.
+- **Safe to format**: a card shows *Safe to format* once every photo, video and audio file
+  has enough checksum-verified copies (2 by default, Settings → Cards & automation) that are
+  still in place. A copy on a drive that isn't connected still counts; a deleted or changed
+  one doesn't. Ejecting a card that isn't safe asks first.
+- **Where is this clip?** (File → Find in Ingest History…, ⇧⌘F, or the button under a single
+  selected file) lists every copy of a file, verified or not, and whether it is there,
+  missing, changed, or on a drive that isn't connected.
+- *…but check them by checksum* (under *Skip files already at destination*) compares files
+  already at the destination with the card instead of trusting size and date, and replaces
+  copies damaged without either changing.
 - Interrupted ingests (crash or quit) can be resumed or discarded on the next launch.
 - Existing identical files are skipped; different files with the same name are never
   overwritten (`_1` suffix).
@@ -66,7 +76,10 @@ How:
   never stops the others.
 - Presets save destinations, naming, verification and report options under a name.
 - Cull before ingest: 0–5 stars, P pick, X reject, U clear; filter by flag and select only
-  picks. Ratings of RAW files are saved as XMP sidecars (Lightroom, Bridge, Capture One).
+  picks. Ratings set **in the camera** are read and shown (marked ◉) and kept: files are
+  copied byte for byte with the rating inside, and RAW files also get it in their XMP sidecar
+  (Lightroom, Bridge, Capture One). An XMP from the card keeps everything else it holds.
+  Ratings given in Ingestr are remembered for the same files when a card comes back.
 - After ingest: show the folder, open it with an app of your choice, or run a command
   (with `INGESTR_*` variables); optional 1080p proxies (H.264 or ProRes Proxy) via ffmpeg.
 - Folder tokens `{date:dd.mm.yyyy}` / `{shootdate:yyyy/mm}` take any yyyy/yy/mm/dd pattern.
@@ -133,7 +146,7 @@ cargo run --release --example ingestr-tool -- ingest /Volumes/CARD /Volumes/NAS/
 
 ```bash
 npm test             # naming templates and date/size formatting (Vitest)
-npm run test:rust    # engine: card scans, copy + verify, reports, journal, history
+npm run test:rust    # engine: card scans, copy + verify, reports, journal, history, ratings
 ```
 
 The engine tests build fake card layouts (Sony XAVC, Canon RAW+JPEG) in a temp folder and
@@ -152,6 +165,7 @@ run real ingests into temp destinations.
 - `src-tauri/src/mhl.rs`: ASC MHL and classic MHL writing, reading, and backup re-checks
 - `src-tauri/src/hashing.rs`: checksums and C4 IDs
 - `src-tauri/src/journal.rs`: job journal for resuming interrupted ingests, partial-file cleanup
-- `src-tauri/src/history.rs`: which files were ingested before (with content fingerprints)
+- `src-tauri/src/history.rs`: which files were ingested before (with content fingerprints), every copy and where it is
+- `src-tauri/src/ratings.rs`: in-camera ratings (XMP, EXIF/TIFF, CR3) and merging ratings into XMP sidecars
 - `src-tauri/src/menu.rs`: native menus and the quit-while-ingesting prompt
 - `src/lib/*.svelte`: UI; `store.svelte.ts` holds state, events and automation; `template.ts` handles destination naming

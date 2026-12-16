@@ -2,7 +2,7 @@
   import Icon from "./Icon.svelte";
   import { api, fileUrl, previewUrl, thumbUrl, type AvMeta, type FileEntry, type PhotoMeta } from "./api";
   import { bytes, dateTime, duration, resolution } from "./format";
-  import { flag, rate, ratingOf, selection, ui, visibleFiles } from "./store.svelte";
+  import { cameraRatings, flag, rate, ratingOf, ratings, selection, ui, visibleFiles } from "./store.svelte";
 
   const files = $derived(visibleFiles());
   const idx = $derived(files.findIndex((f) => f.path === ui.viewer));
@@ -209,7 +209,7 @@
         <span class="pos">{idx + 1} / {files.length}</span>
         {#if file.ingested}<span class="ing">✓ Ingested</span>{/if}
         {#if ratingOf(file.path).flag === "pick"}<span class="fl pick">⚑ Pick</span>{:else if ratingOf(file.path).flag === "reject"}<span class="fl reject">✕ Rejected</span>{/if}
-        <span class="rate" role="group" aria-label="Rating">
+        <span class="rate" role="group" aria-label="Rating" title={cameraRatings.has(file.path) && !ratings.has(file.path) ? "Rating set in the camera" : undefined}>
           {#each [1, 2, 3, 4, 5] as n (n)}
             <button class:on={ratingOf(file.path).stars >= n} title="{n} star{n === 1 ? '' : 's'} ({n})" aria-label="{n} stars" onclick={() => rate([file!.path], ratingOf(file!.path).stars === n ? 0 : n)}>★</button>
           {/each}

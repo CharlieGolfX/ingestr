@@ -3,7 +3,7 @@
   import { api } from "./api";
   import { DATE_FORMATS, display } from "./display.svelte";
   import { bytes, dateTime } from "./format";
-  import { settings, toast, ui } from "./store.svelte";
+  import { askUser, forgetRatings, settings, toast, ui } from "./store.svelte";
 
   type Tab = "general" | "cards" | "after" | "tools";
   let tab = $state<Tab>("general");
@@ -92,7 +92,7 @@
   }
 
   async function clearHistory() {
-    if (!confirm("Forget which files have been ingested? Every file will show as new again.")) return;
+    if (!(await askUser("Forget which files have been ingested? Every file will show as new again, and no card will show as safe to format until it's ingested again.", { ok: "Clear History", warning: true }))) return;
     await api.clearHistory();
     toast("Ingest history cleared", "ok");
   }
@@ -120,7 +120,7 @@
 
   async function removePartials() {
     if (!partials?.length) return;
-    if (!confirm(`Delete ${partials.length} unfinished file(s) (${bytes(partialBytes)})? They are incomplete copies and can't be used.`)) return;
+    if (!(await askUser(`Delete ${partials.length} unfinished file(s) (${bytes(partialBytes)})? They are incomplete copies and can't be used.`, { ok: "Delete", warning: true }))) return;
     try {
       const n = await api.removePartials(partials.map((p) => p.path));
       toast(`Removed ${n} unfinished file${n === 1 ? "" : "s"}`, "ok");
@@ -225,7 +225,15 @@
             <button class="switch" role="switch" aria-checked={settings.writeRatingsXmp} class:on={settings.writeRatingsXmp} onclick={() => (settings.writeRatingsXmp = !settings.writeRatingsXmp)} aria-label="Write XMP"></button>
             <span>Save star ratings and picks with RAW files as XMP sidecars</span>
           </label>
-          <p class="note">Rate with 0–5 and flag with P (pick), X (reject) and U (clear) while browsing. Lightroom, Bridge and Capture One read the XMP files. Rejects are saved as rating −1, picks as the label "Pick". An XMP that's already on the card is copied as it is and not changed.</p>
+          <p class="note">
+            Rate with 0–5 and flag with P (pick), X (reject) and U (clear) while browsing. Ratings set in the camera show up too (marked ◉) and are kept: photos and videos are copied byte for byte with the rating inside them,
+            and RAW files also get it in their XMP, which Lightroom, Bridge and Capture One read. An XMP that came from the card keeps everything else it holds; only the rating and label are updated.
+            Rejects are saved as rating −1, picks as the label "Pick". Videos you rate here get an XMP sidecar too.
+          </p>
+          <div class="row">
+            <span class="note">Ratings you give are remembered for the same files when a card is inserted again.</span>
+            <button class="btn" onclick={async () => (await askUser("Forget every rating and pick given in Ingestr? Ratings set in the camera stay.", { ok: "Forget" })) && forgetRatings()}>Forget ratings</button>
+          </div>
         </section>
         <section>
           <h3>Notifications</h3>
@@ -254,6 +262,22 @@
             <span>Eject the card after a successful ingest</span>
           </label>
           <p class="note">These apply to recognised camera cards. Other drives and folders are browsed folder by folder and never ingested automatically.</p>
+        </section>
+        <section>
+          <h3>Safe to format</h3>
+          <div class="row">
+            <label class="inline">
+              A card is safe to format when every file has
+              <select bind:value={settings.safeCopies}>
+                {#each [1, 2, 3, 4] as n (n)}<option value={n}>{n}</option>{/each}
+              </select>
+              verified {settings.safeCopies === 1 ? "copy" : "copies"}
+            </label>
+          </div>
+          <p class="note">
+            Counts copies checked against the card by checksum, on different drives or folders, that are still in place. A copy on a drive that isn't connected still counts; one that was deleted or changed doesn't.
+            Ejecting a card that isn't safe asks first. Ingests made before this version count as verified.
+          </p>
         </section>
       {:else if tab === "after"}
         <section>

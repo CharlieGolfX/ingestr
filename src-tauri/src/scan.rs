@@ -23,6 +23,9 @@ pub struct FileEntry {
     pub mtime: i64,
     pub kind: Kind,
     pub ingested: bool,
+    /// verified copies known from the ingest history that are still there (or on a drive
+    /// that isn't connected): what "safe to format" counts
+    pub copies: u32,
     /// sidecar files (absolute paths) that travel with this file
     pub sidecars: Vec<String>,
     pub sidecar_bytes: u64,
@@ -99,7 +102,9 @@ pub fn scan(root: &str, rel: &str, recursive: bool) -> Result<ScanResult, String
         }
         let mtime = md.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64).unwrap_or(0);
         let rel = e.path().strip_prefix(rootp).unwrap_or(e.path()).to_string_lossy().replace('\\', "/");
-        let ingested = hist.contains(e.path(), &name, md.len(), mtime / 1000);
+        let known = hist.lookup(e.path(), &name, md.len(), mtime / 1000);
+        let ingested = known.is_some();
+        let copies = known.map(|c| history::safe_copies(&c, md.len())).unwrap_or(0);
         all.push(FileEntry {
             path: e.path().to_string_lossy().to_string(),
             rel,
@@ -109,6 +114,7 @@ pub fn scan(root: &str, rel: &str, recursive: bool) -> Result<ScanResult, String
             mtime,
             kind,
             ingested,
+            copies,
             sidecars: vec![],
             sidecar_bytes: 0,
             pair: None,

@@ -9,6 +9,7 @@ pub mod mhl;
 pub mod postprocess;
 mod menu;
 pub mod preview;
+pub mod ratings;
 pub mod raw;
 pub mod scan;
 pub mod tools;
@@ -347,6 +348,18 @@ fn tool_status() -> ToolStatus {
     }
 }
 
+/// Ratings set in the camera (or in a sidecar on the card), for the files that have one.
+#[tauri::command]
+async fn read_ratings(paths: Vec<String>) -> Result<std::collections::HashMap<String, i32>, String> {
+    blocking(move || paths.into_iter().filter_map(|p| ratings::read(Path::new(&p)).filter(|r| *r != 0).map(|r| (p, r))).collect()).await
+}
+
+/// "Where is this clip?": ingested files whose name contains `query`, with their copies.
+#[tauri::command]
+async fn search_history(query: String, limit: Option<usize>) -> Result<Vec<history::Hit>, String> {
+    blocking(move || history::get().search(&query, limit.unwrap_or(200))).await
+}
+
 #[tauri::command]
 fn clear_history() {
     history::get().clear();
@@ -450,6 +463,8 @@ pub fn run() {
             verify_backup,
             cancel_verify,
             hand_off,
+            search_history,
+            read_ratings,
             set_ffmpeg,
             updates::check_update,
             updates::install_update,

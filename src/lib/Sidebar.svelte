@@ -3,7 +3,7 @@
   import Icon from "./Icon.svelte";
   import { bytes } from "./format";
   import type { Volume } from "./api";
-  import { addDestination, currentScan, ejectVolume, enabledDestinations, ingestNew, isCard, openFolder, openSource, scans, settings, ui } from "./store.svelte";
+  import { addDestination, cardSafety, currentScan, ejectVolume, enabledDestinations, ingestNew, isCard, openFolder, openSource, scans, settings, ui } from "./store.svelte";
 
   const cards = $derived(ui.volumes.filter((v) => v.kind === "camera" || v.kind === "removable"));
   const network = $derived(ui.volumes.filter((v) => v.kind === "network"));
@@ -43,6 +43,7 @@
       <div class="head">Cards & devices</div>
       {#each cards as v (v.id)}
         {@const n = newCount(v.mount)}
+        {@const safe = isCard(v) && !busy(v.mount) ? cardSafety(v.mount) : null}
         <div
           class="vol"
           class:active={ui.source === v.mount}
@@ -60,6 +61,15 @@
             </div>
             <div class="sub">{v.hint ?? v.fs.toUpperCase()} · {bytes(v.total - v.free)} of {bytes(v.total)}</div>
             <div class="bar"><i style="width:{used(v)}%"></i></div>
+            {#if safe?.ready}
+              <div class="safety ok" title="Every photo, video and audio file has {safe.needed} or more checksum-verified copies">
+                <Icon name="check" size={11} stroke={2.6} /> Safe to format
+              </div>
+            {:else if safe && safe.files && safe.short < safe.files}
+              <div class="safety warn" title="{safe.short} of {safe.files} files have fewer than {safe.needed} verified copies">
+                Not backed up: {safe.short} of {safe.files} files
+              </div>
+            {/if}
           </div>
           {#if n && isCard(v) && !busy(v.mount) && enabledDestinations().length}
             <button
@@ -284,6 +294,20 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .safety {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin-top: 5px;
+    font-size: 11px;
+    font-weight: 600;
+  }
+  .safety.ok {
+    color: var(--ok);
+  }
+  .safety.warn {
+    color: var(--accent);
   }
   .sub {
     font-size: 11px;

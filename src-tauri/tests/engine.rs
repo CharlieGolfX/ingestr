@@ -69,6 +69,7 @@ fn req(id: &str, src_root: &Tmp, files: &[&str], dests: &[&Tmp]) -> IngestReques
         hash: "xxh64".into(),
         parallel: 2,
         skip_existing: true,
+        check_existing: false,
         mhl: true,
         mhl_format: "both".into(),
         xmp: vec![],
@@ -407,7 +408,15 @@ fn history_needs_matching_content_not_just_name_size_and_time() {
     write(&a, 200_000, 1);
     write(&b, 200_000, 2); // same name and size (fixed-size RAW), different picture
     let mt = mtime(&a);
-    h.record(&[("DSC0001.ARW".into(), 200_000, mt, "h".into(), "d".into(), history::fingerprint(&a))]);
+    h.record(&[history::Row {
+        name: "DSC0001.ARW".into(),
+        size: 200_000,
+        mtime: mt,
+        hash: "h".into(),
+        destinations: "d".into(),
+        fingerprint: history::fingerprint(&a),
+        copies: vec![],
+    }]);
 
     assert!(h.contains(&a, "DSC0001.ARW", 200_000, mt));
     assert!(h.contains(&a, "DSC0001.ARW", 200_000, mt + 3600), "daylight-saving shift is tolerated");
@@ -449,4 +458,111 @@ fn ratings_become_xmp_sidecars_without_overwriting_existing_ones() {
     let x = std::fs::read_to_string(d.path("job/DSC0001.xmp")).unwrap();
     assert!(x.contains("xmp:Rating=\"4\"") && x.contains("xmp:Label=\"Pick\""), "{x}");
     assert_eq!(std::fs::read(d.path("job/DSC0002.xmp")).unwrap().len(), 5);
+}
+
+// ------------------------------------------------------------------ ratings
+
+#[test]
+fn ratings_are_merged_into_copied_sidecars_and_reports_stay_valid() {
+    let card = Tmp::new("rate-card");
+    let dest = Tmp::new("rate-dest");
+    write(&card.path("DCIM/100/DSC1.ARW"), 50_000, 1);
+    write(&card.path("DCIM/100/DSC2.ARW"), 50_000, 2);
+    // DSC1 has a sidecar from the camera/another app with develop settings and 2 stars
+    let side = r#"<x:xmpmeta><rdf:RDF><rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="2" crs:Temperature="5200"/></rdf:RDF></x:xmpmeta>"#;
+    std::fs::write(card.path("DCIM/100/DSC1.xmp"), side).unwrap();
+
+    let mut r = req("rate", &card, &["DCIM/100/DSC1.ARW", "DCIM/100/DSC1.xmp", "DCIM/100/DSC2.ARW"], &[&dest]);
+    r.files[1].record = false;
+    r.xmp = vec![
+        ingest::XmpRating { rel: "job/DCIM/100/DSC1.xmp".into(), rating: 5, label: None },
+        ingest::XmpRating { rel: "job/DCIM/100/DSC2.xmp".into(), rating: -1, label: None },
+    ];
+    let done = run(r);
+    assert_eq!(done["failed"], 0);
+
+    let d1 = std::fs::read_to_string(dest.path("job/DCIM/100/DSC1.xmp")).unwrap();
+    assert!(d1.contains(r#"xmp:Rating="5""#), "rating updated: {d1}");
+    assert!(d1.contains(r#"crs:Temperature="5200""#), "develop settings kept");
+    let d2 = std::fs::read_to_string(dest.path("job/DCIM/100/DSC2.xmp")).unwrap();
+    assert!(d2.contains(r#"xmp:Rating="-1""#));
+    // the card's own sidecar is never touched
+    assert_eq!(std::fs::read_to_string(card.path("DCIM/100/DSC1.xmp")).unwrap(), side);
+
+    // the hash lists describe the updated sidecar, so Verify Backup still passes
+    for list in files_named(&dest.0, ".mhl").into_iter().chain(files_named(&dest.0, ".csv")) {
+        let v = ingestr_lib::mhl::verify(&list, |_| {}).unwrap();
+        assert!(v.changed.is_empty() && v.missing.is_empty(), "{}: {:?} {:?}", list.display(), v.changed, v.missing);
+    }
+}
+
+#[test]
+fn history_knows_every_copy_and_whether_it_was_verified() {
+    let card = Tmp::new("copies-card");
+    let a = Tmp::new("copies-a");
+    let b = Tmp::new("copies-b");
+    write(&card.path("DCIM/C9001.MP4"), 70_000, 9);
+    let src = card.path("DCIM/C9001.MP4");
+    let mt = mtime(&src);
+
+    run(req("copies1", &card, &["DCIM/C9001.MP4"], &[&a]));
+    let h = history::get();
+    let c = h.lookup(&src, "C9001.MP4", 70_000, mt).unwrap();
+    assert_eq!(c.len(), 1);
+    assert!(c[0].verified && c[0].path.ends_with("C9001.MP4"));
+    assert_eq!(history::safe_copies(&c, 70_000), 1);
+
+    // A second ingest to another drive adds a copy (the first one is skipped but still counted).
+    let mut r = req("copies2", &card, &["DCIM/C9001.MP4"], &[&a, &b]);
+    r.verify = "size".into();
+    run(r);
+    let c = h.lookup(&src, "C9001.MP4", 70_000, mt).unwrap();
+    assert_eq!(c.len(), 2, "{c:?}");
+    assert_eq!(history::safe_copies(&c, 70_000), 1, "the size-only copy doesn't count as verified");
+
+    // Search finds both, and notices when one is deleted.
+    std::fs::remove_file(a.path("job/DCIM/C9001.MP4")).unwrap();
+    let hit = h.search("c9001", 10).into_iter().find(|x| x.name == "C9001.MP4").unwrap();
+    let states: Vec<&str> = hit.copies.iter().map(|c| c.state).collect();
+    assert!(states.contains(&"missing") && states.contains(&"present"), "{states:?}");
+    assert_eq!(history::safe_copies(&h.lookup(&src, "C9001.MP4", 70_000, mt).unwrap(), 70_000), 0);
+
+    // Survives a reload from disk.
+    let again = History::open(std::env::temp_dir().join("ingestr-test-state/data/ingested.tsv"));
+    assert_eq!(again.lookup(&src, "C9001.MP4", 70_000, mt).unwrap().len(), 2);
+}
+
+#[test]
+fn check_existing_finds_damage_that_keeps_size_and_date() {
+    let card = Tmp::new("chk-card");
+    let dest = Tmp::new("chk-dest");
+    write(&card.path("DCIM/IMG_5000.CR3"), 90_000, 4);
+    age(&card.path("DCIM/IMG_5000.CR3"));
+    run(req("chk1", &card, &["DCIM/IMG_5000.CR3"], &[&dest]));
+    let copy = dest.path("job/DCIM/IMG_5000.CR3");
+
+    // Flip a byte in the copy without changing its size or date.
+    let t = std::fs::metadata(&copy).unwrap().modified().unwrap();
+    let mut bytes = std::fs::read(&copy).unwrap();
+    bytes[40_000] ^= 0xFF;
+    std::fs::write(&copy, &bytes).unwrap();
+    std::fs::File::options().write(true).open(&copy).unwrap().set_modified(t).unwrap();
+
+    // Trusting size + date leaves it alone…
+    let d = run(req("chk2", &card, &["DCIM/IMG_5000.CR3"], &[&dest]));
+    assert_eq!(d["skipped"], 1);
+    assert_ne!(std::fs::read(&copy).unwrap(), std::fs::read(card.path("DCIM/IMG_5000.CR3")).unwrap());
+
+    // …the full check replaces it in place, and then skips it once it's right.
+    let mut r = req("chk3", &card, &["DCIM/IMG_5000.CR3"], &[&dest]);
+    r.check_existing = true;
+    let (d, notes) = run_noted(r);
+    assert_eq!(d["failed"], 0);
+    assert_eq!(std::fs::read(&copy).unwrap(), std::fs::read(card.path("DCIM/IMG_5000.CR3")).unwrap());
+    assert!(notes.iter().any(|n| n.contains("damaged")), "{notes:?}");
+    assert_eq!(files_named(&dest.0, ".CR3").len(), 1, "no _1 copy");
+
+    let mut r = req("chk4", &card, &["DCIM/IMG_5000.CR3"], &[&dest]);
+    r.check_existing = true;
+    assert_eq!(run(r)["skipped"], 1);
 }

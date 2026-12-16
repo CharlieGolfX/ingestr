@@ -7,6 +7,7 @@
   import {
     addDestination,
     applyPreset,
+    askUser,
     deletePreset,
     presetMatches,
     ratingOf,
@@ -104,6 +105,13 @@
     if (!scan) return;
     for (const f of scan.files) if (matchesFilter(f, "media")) selection.add(f.path);
   }
+  // exactly one file selected: offer to look up its copies
+  const one = $derived.by(() => {
+    if (selection.size !== 1) return null;
+    const [p] = selection;
+    return currentScan()?.files.find((f) => f.path === p) ?? null;
+  });
+
   function selectPicks() {
     if (!scan) return;
     selection.clear();
@@ -131,8 +139,8 @@
     naming = false;
   }
 
-  function removeActive() {
-    if (active && confirm(`Delete the preset "${active.name}"? Your current settings stay as they are.`)) deletePreset(active.id);
+  async function removeActive() {
+    if (active && (await askUser(`Delete the preset "${active.name}"? Your current settings stay as they are.`, { ok: "Delete" }))) deletePreset(active.id);
   }
 
   function selectEverything() {
@@ -192,6 +200,11 @@
           <button class="btn" onclick={selectEverything} title="Every file, including non-media files">Everything</button>
           <button class="btn ghost" onclick={() => selection.clear()}>None</button>
         </div>
+        {#if one?.ingested}
+          <button class="btn ghost find" onclick={() => (ui.history = { open: true, query: one.name })} title="See where the copies of {one.name} are and whether they're still there">
+            <Icon name="search" size={13} /> Where are the copies of {one.name}?
+          </button>
+        {/if}
       {:else}
         <p class="muted">Pick a drive, card or folder on the left.</p>
       {/if}
@@ -334,6 +347,12 @@
         <button class="switch" role="switch" aria-checked={settings.skipExisting} class:on={settings.skipExisting} onclick={() => (settings.skipExisting = !settings.skipExisting)} aria-label="Skip"></button>
         <span>Skip files already at destination</span>
       </label>
+      {#if settings.skipExisting}
+        <label class="toggle sub-opt" title="Read files already at the destination and compare them with the card by checksum, instead of trusting name, size and date. Finds and repairs copies damaged without their size or date changing. Slower: reads every file twice.">
+          <button class="switch" role="switch" aria-checked={settings.checkExisting} class:on={settings.checkExisting} onclick={() => (settings.checkExisting = !settings.checkExisting)} aria-label="Check existing"></button>
+          <span>…but check them by checksum <span class="muted">(slower)</span></span>
+        </label>
+      {/if}
       <label class="toggle">
         <button class="switch" role="switch" aria-checked={settings.includeSidecars} class:on={settings.includeSidecars} onclick={() => (settings.includeSidecars = !settings.includeSidecars)} aria-label="Sidecars"></button>
         <span>Include sidecars <small>(XMP, XML, THM, LRV…)</small></span>
@@ -365,6 +384,16 @@
 </aside>
 
 <style>
+  .find {
+    margin-top: 8px;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .sub-opt {
+    margin-left: 18px;
+  }
   .inspector {
     display: flex;
     flex-direction: column;
