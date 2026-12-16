@@ -190,13 +190,15 @@ export const api = {
   cacheUsage: () => invoke<{ thumbs: number; proxies: number; files: number; limit: number }>("cache_usage"),
   setCacheLimit: (bytes: number) => invoke<void>("set_cache_limit", { bytes }),
   clearCache: () => invoke<number>("clear_cache"),
+  checkUpdate: () => invoke<{ enabled: boolean; current: string; version: string | null; notes: string | null }>("check_update"),
+  installUpdate: () => invoke<void>("install_update"),
   cancelIngest: (jobId: string) => invoke<void>("cancel_ingest", { jobId }),
   pauseIngest: (jobId: string, paused: boolean) => invoke<void>("pause_ingest", { jobId, paused }),
   eject: (mount: string) => invoke<void>("eject", { mount }),
   connectServer: (url: string) => invoke<void>("connect_server", { url }),
   pathInfo: (path: string) => invoke<PathInfo>("path_info", { path }),
   reveal: (path: string) => invoke<void>("reveal", { path }),
-  toolStatus: () => invoke<{ ffmpeg: string | null; ffprobe: string | null; platform: string }>("tool_status"),
+  toolStatus: () => invoke<{ ffmpeg: string | null; ffprobe: string | null; platform: string; updates: boolean }>("tool_status"),
   clearHistory: () => invoke<void>("clear_history"),
 };
 

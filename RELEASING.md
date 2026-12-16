@@ -1,0 +1,85 @@
+# Releasing Ingestr
+
+Everything here needs accounts and keys that only you hold, so none of it is in the
+repository. The build works without any of it; you just get an unsigned app that macOS
+warns about and that doesn't update itself.
+
+## 1. Sign and notarize for macOS
+
+1. Join the Apple Developer Program and create a **Developer ID Application** certificate
+   (Xcode → Settings → Accounts → Manage Certificates, or developer.apple.com). Install it in
+   your login keychain. Check it with:
+
+   ```sh
+   security find-identity -v -p codesigning
+   ```
+
+2. Create an **app-specific password** for your Apple ID at account.apple.com (for notarization).
+
+3. Build:
+
+   ```sh
+   export APPLE_SIGNING_IDENTITY="Developer ID Application: Your Name (TEAMID)"
+   export APPLE_ID="you@example.com"
+   export APPLE_PASSWORD="xxxx-xxxx-xxxx-xxxx"   # the app-specific password
+   export APPLE_TEAM_ID="TEAMID"
+   scripts/release-mac.sh            # or: scripts/release-mac.sh universal  (Intel + Apple silicon)
+   ```
+
+   Tauri signs with the hardened runtime, submits to Apple's notary service, waits and
+   staples the ticket. Keep the password out of shell history (e.g. a password manager CLI or
+   `read -s APPLE_PASSWORD`).
+
+Windows: sign the `.msi`/`.exe` with your code-signing certificate by setting
+`bundle.windows.certificateThumbprint` (or a `signCommand`) — see Tauri's Windows signing
+guide. Linux packages don't need signing.
+
+## 2. Automatic updates (optional)
+
+Updates are signed with a key of their own (separate from Apple's), so a compromised download
+server can't push a fake update.
+
+1. Make the key once and keep the private half safe (it can't be recovered; losing it means
+   existing installs can't update):
+
+   ```sh
+   npm run tauri signer generate -- -w ~/.tauri/ingestr.key
+   ```
+
+2. In `src-tauri/tauri.updater.conf.json` replace the two `REPLACE_ME` values: `pubkey` with
+   the contents of `~/.tauri/ingestr.key.pub`, and `endpoints` with the URL where you will
+   publish `latest.json` (any static host or GitHub Releases works).
+
+3. Build with the key in the environment; the release script then turns on the `updater`
+   feature and produces the update archives and `.sig` files:
+
+   ```sh
+   export TAURI_SIGNING_PRIVATE_KEY="$(cat ~/.tauri/ingestr.key)"
+   export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="..."
+   scripts/release-mac.sh
+   ```
+
+4. Bump `version` in `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`,
+   upload the `.app.tar.gz` (and `.sig`) plus a `latest.json` like this to the endpoint:
+
+   ```json
+   {
+     "version": "0.2.0",
+     "notes": "What changed",
+     "pub_date": "2026-12-16T12:00:00Z",
+     "platforms": {
+       "darwin-aarch64": { "signature": "<contents of the .sig>", "url": "https://…/Ingestr_aarch64.app.tar.gz" },
+       "darwin-x86_64": { "signature": "…", "url": "https://…/Ingestr_x64.app.tar.gz" }
+     }
+   }
+   ```
+
+With the feature on, *Check for Updates…* in the app menu (Help menu on Windows/Linux) and
+Settings → General find and install updates; installing is refused while an ingest runs.
+Builds without it have no menu item, and Settings shows "This build doesn't update itself".
+
+## 3. Windows and Linux builds
+
+See `.github/workflows/build.yml`: push a tag like `v0.2.0` (or run it by hand) on GitHub and
+it builds macOS, Windows and Linux bundles. Signing secrets for it go in the repository's
+GitHub Actions secrets, never in the workflow file.

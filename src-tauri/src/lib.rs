@@ -12,6 +12,7 @@ pub mod preview;
 pub mod raw;
 pub mod scan;
 pub mod tools;
+mod updates;
 pub mod volumes;
 
 use serde::Serialize;
@@ -314,6 +315,19 @@ struct ToolStatus {
     ffmpeg: Option<String>,
     ffprobe: Option<String>,
     platform: &'static str,
+    /// this build can update itself (cargo feature "updater")
+    updates: bool,
+}
+
+#[cfg(feature = "updater")]
+fn updater_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry, tauri_plugin_updater::Config> {
+    tauri_plugin_updater::Builder::new().build()
+}
+
+/// Placeholder so the builder chain is the same with and without the "updater" feature.
+#[cfg(not(feature = "updater"))]
+fn updater_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry, ()> {
+    tauri::plugin::Builder::new("no-updater").build()
 }
 
 #[tauri::command]
@@ -322,6 +336,7 @@ fn tool_status() -> ToolStatus {
         ffmpeg: tools::ffmpeg().map(|p| p.to_string_lossy().into()),
         ffprobe: tools::ffprobe().map(|p| p.to_string_lossy().into()),
         platform: std::env::consts::OS,
+        updates: cfg!(feature = "updater"),
     }
 }
 
@@ -358,6 +373,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(updater_plugin())
         .menu(menu::build)
         .on_menu_event(|app, event| menu::on_event(app, event.id().as_ref()))
         .register_asynchronous_uri_scheme_protocol("thumb", |_ctx, request, responder| {
@@ -427,6 +443,8 @@ pub fn run() {
             verify_backup,
             cancel_verify,
             hand_off,
+            updates::check_update,
+            updates::install_update,
             cache_usage,
             set_cache_limit,
             clear_cache,

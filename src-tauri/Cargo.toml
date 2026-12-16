@@ -30,6 +30,7 @@ sysinfo = "0.40.5"
 tauri = { version = "2.13.1", features = ["protocol-asset"] }
 tauri-plugin-dialog = "2.9.0"
 tauri-plugin-notification = "2.8.1"
+tauri-plugin-updater = { version = "2.14.1", optional = true }
 walkdir = "3.1.1"
 xxhash-rust = { version = "0.8.21", features = ["xxh3", "xxh64", "xxh32"] }
 
@@ -42,3 +43,7 @@ strip = true
 
 [profile.dev.package."*"]
 opt-level = 2
+
+[features]
+# Automatic updates. Off until an update signing key and server exist: see RELEASING.md.
+updater = ["dep:tauri-plugin-updater"]

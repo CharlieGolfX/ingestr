@@ -178,6 +178,8 @@ export const ui = $state({
   onlyNew: false,
   /** show the selected files from every visited folder instead of the current folder */
   showSelected: false,
+  /** set to ask Settings to check for updates right away (menu item) */
+  checkUpdates: 0,
   /** folder history of the current source for back/forward */
   back: [] as string[],
   forward: [] as string[],
@@ -194,7 +196,7 @@ export const ui = $state({
   pending: [] as IngestRequest[],
   toasts: [] as Toast[],
   destInfo: {} as Record<string, PathInfo>,
-  tools: { ffmpeg: null as string | null, ffprobe: null as string | null, platform: "" },
+  tools: { ffmpeg: null as string | null, ffprobe: null as string | null, platform: "", updates: false },
   showSettings: false,
   /** "Verify Backup" dialog: open, with an optional hash list to check right away */
   verify: { open: false, path: "" },
@@ -832,6 +834,10 @@ export async function boot() {
     switch (e.payload) {
       case "settings":
         ui.showSettings = true;
+        break;
+      case "check-updates":
+        ui.showSettings = true;
+        ui.checkUpdates = Date.now();
         break;
       case "open-folder":
         pickFolder();

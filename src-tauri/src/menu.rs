@@ -11,11 +11,16 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let verify = MenuItemBuilder::with_id("verify", "Verify Backup…").accelerator("CmdOrCtrl+Shift+V").build(app)?;
     let grid = MenuItemBuilder::with_id("view-grid", "as Grid").accelerator("CmdOrCtrl+Alt+1").build(app)?;
     let list = MenuItemBuilder::with_id("view-list", "as List").accelerator("CmdOrCtrl+Alt+2").build(app)?;
+    // Only in builds that can update themselves (cargo feature "updater").
+    let updates = MenuItemBuilder::with_id("check-updates", "Check for Updates…").enabled(cfg!(feature = "updater")).build(app)?;
 
     #[cfg(target_os = "macos")]
     {
-        let app_menu = SubmenuBuilder::new(app, "Ingestr")
-            .about(None)
+        let mut app_menu = SubmenuBuilder::new(app, "Ingestr").about(None);
+        if cfg!(feature = "updater") {
+            app_menu = app_menu.item(&updates);
+        }
+        let app_menu = app_menu
             .separator()
             .item(&settings)
             .separator()
@@ -47,6 +52,10 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             .build()?;
         let edit = SubmenuBuilder::new(app, "Edit").cut().copy().paste().select_all().build()?;
         let view = SubmenuBuilder::new(app, "View").item(&grid).item(&list).build()?;
+        if cfg!(feature = "updater") {
+            let help = SubmenuBuilder::new(app, "Help").item(&updates).build()?;
+            return Menu::with_items(app, &[&file, &edit, &view, &help]);
+        }
         Menu::with_items(app, &[&file, &edit, &view])
     }
 }
@@ -54,7 +63,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
 pub fn on_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
     match id {
         "quit" => app.exit(0),
-        "settings" | "open-folder" | "verify" | "view-grid" | "view-list" => {
+        "settings" | "open-folder" | "verify" | "view-grid" | "view-list" | "check-updates" => {
             let _ = app.emit("menu", id);
         }
         _ => {}

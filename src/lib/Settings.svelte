@@ -41,6 +41,38 @@
     loadCache();
   }
 
+  // ---- updates
+  type Upd = Awaited<ReturnType<typeof api.checkUpdate>>;
+  let upd = $state<Upd | null>(null);
+  let updBusy = $state<"" | "checking" | "installing">("");
+  let updError = $state("");
+  async function checkUpdates() {
+    updBusy = "checking";
+    updError = "";
+    try {
+      upd = await api.checkUpdate();
+    } catch (e) {
+      updError = String(e);
+    }
+    updBusy = "";
+  }
+  async function installUpdate() {
+    updBusy = "installing";
+    updError = "";
+    try {
+      await api.installUpdate(); // restarts the app when done
+    } catch (e) {
+      updError = String(e);
+    }
+    updBusy = "";
+  }
+  $effect(() => {
+    if (ui.checkUpdates) {
+      tab = "general";
+      checkUpdates();
+    }
+  });
+
   async function clearHistory() {
     if (!confirm("Forget which files have been ingested? Every file will show as new again.")) return;
     await api.clearHistory();
@@ -123,6 +155,23 @@
               <button role="radio" aria-checked={display.theme === v} class:on={display.theme === v} onclick={() => (display.theme = v as typeof display.theme)}>{label}</button>
             {/each}
           </div>
+        </section>
+        <section>
+          <h3>Updates</h3>
+          {#if !ui.tools.updates}
+            <p class="note">This build of Ingestr doesn't update itself.</p>
+          {:else}
+            <div class="row">
+              <button class="btn" onclick={checkUpdates} disabled={!!updBusy}>{updBusy === "checking" ? "Checking…" : "Check for updates"}</button>
+              {#if upd?.version}
+                <button class="btn primary" onclick={installUpdate} disabled={!!updBusy}>{updBusy === "installing" ? "Installing…" : `Install ${upd.version} and restart`}</button>
+              {:else if upd}
+                <span class="note">Ingestr {upd.current} is up to date.</span>
+              {/if}
+            </div>
+            {#if upd?.notes}<p class="note">{upd.notes}</p>{/if}
+          {/if}
+          {#if updError}<p class="note bad">{updError}</p>{/if}
         </section>
         <section>
           <h3>Date & time</h3>

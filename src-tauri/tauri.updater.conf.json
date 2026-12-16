@@ -1,0 +1,13 @@
+{
+  "$comment": "Merged in for release builds with automatic updates: see RELEASING.md. Replace both REPLACE_ME values first.",
+  "bundle": {
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "REPLACE_ME: contents of ~/.tauri/ingestr.key.pub",
+      "endpoints": ["REPLACE_ME: e.g. https://example.com/ingestr/{{target}}-{{arch}}/latest.json"],
+      "windows": { "installMode": "passive" }
+    }
+  }
+}
