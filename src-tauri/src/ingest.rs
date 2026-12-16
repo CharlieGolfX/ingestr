@@ -142,6 +142,10 @@ pub struct FileEvent {
     pub hash: String,
     pub error: Option<String>,
     pub dests: Vec<String>,
+    /// things the user should know that aren't failures: a damaged earlier copy that was
+    /// replaced, or a different file of the same name that was kept (new copy saved as _1)
+    #[serde(default)]
+    pub notes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -531,6 +535,7 @@ struct FileState {
     errors: Mutex<Vec<String>>,
     dests: Mutex<Vec<String>>,
     skipped_all: AtomicBool,
+    notes: Mutex<Vec<String>>,
 }
 
 struct VerifyTask {
@@ -669,6 +674,7 @@ fn run(app: Emit, req: IngestRequest, sh: Arc<Shared>, sizes: Vec<u64>, total: u
                 errors: Mutex::new(vec![]),
                 dests: Mutex::new(vec![]),
                 skipped_all: AtomicBool::new(true),
+                notes: Mutex::new(Vec::new()),
             })
             .collect(),
     );
@@ -765,6 +771,7 @@ fn run(app: Emit, req: IngestRequest, sh: Arc<Shared>, sizes: Vec<u64>, total: u
                         hash,
                         error: errors.first().cloned(),
                         dests: st.dests.lock().clone(),
+                        notes: st.notes.lock().clone(),
                     },
                 );
             }
@@ -777,7 +784,7 @@ fn run(app: Emit, req: IngestRequest, sh: Arc<Shared>, sizes: Vec<u64>, total: u
     for di in 0..ndest {
         let (tx, rx) = crossbeam_channel::unbounded::<VerifyTask>();
         vtx.push(tx);
-        let (sh, req, fin, rep) = (sh.clone(), req.clone(), finish_dest.clone(), report.clone());
+        let (sh, req, fin, rep, states) = (sh.clone(), req.clone(), finish_dest.clone(), report.clone(), states.clone());
         vthreads.push(std::thread::spawn(move || {
             for t in rx {
                 let r = if sh.cancel.load(Relaxed) {
@@ -785,7 +792,7 @@ fn run(app: Emit, req: IngestRequest, sh: Arc<Shared>, sizes: Vec<u64>, total: u
                     Err("cancelled".to_string())
                 } else {
                     match hash_file(&sh, &t.part, &req.hash) {
-                        Ok(h) if h == t.expected => commit(&t.part, &t.fin, t.mtime),
+                        Ok(h) if h == t.expected => place(&t.part, &t.fin, t.mtime, &t.expected, &req),
                         Ok(h) => {
                             let _ = std::fs::remove_file(&t.part);
                             Err(format!("VERIFY FAILED {}: source {} ≠ copy {}", t.fin.display(), t.expected, h))
@@ -796,15 +803,18 @@ fn run(app: Emit, req: IngestRequest, sh: Arc<Shared>, sizes: Vec<u64>, total: u
                         }
                     }
                 };
-                rep.lock().push(ReportRow {
-                    dest_root: di,
-                    path: t.fin.clone(),
-                    size: t.size,
-                    mtime: secs(t.mtime),
-                    hash: t.expected.clone(),
-                    status: if r.is_ok() { "verified".into() } else { "failed".into() },
-                });
-                fin(t.index, r.map(|_| Some(t.fin.to_string_lossy().to_string())));
+                let r = settle(&states[t.index], r, &t.fin);
+                if !matches!(r, Ok(None)) {
+                    rep.lock().push(ReportRow {
+                        dest_root: di,
+                        path: r.as_ref().ok().and_then(|o| o.as_deref()).map(PathBuf::from).unwrap_or_else(|| t.fin.clone()),
+                        size: t.size,
+                        mtime: secs(t.mtime),
+                        hash: t.expected.clone(),
+                        status: if r.is_ok() { "verified".into() } else { "failed".into() },
+                    });
+                }
+                fin(t.index, r);
             }
         }));
     }
@@ -836,15 +846,16 @@ fn run(app: Emit, req: IngestRequest, sh: Arc<Shared>, sizes: Vec<u64>, total: u
             // Resolve each destination: skip identical existing files, avoid clobbering others.
             let mut active: Vec<(usize, PathBuf, PathBuf)> = Vec::new();
             for (di, root) in req.destinations.iter().enumerate() {
-                let mut fin_path = join_rel(root, &f.rel);
+                let fin_path = join_rel(root, &f.rel);
                 if let Ok(m) = std::fs::metadata(&fin_path) {
                     let same = m.len() == ssize && (secs(m.modified().unwrap_or(std::time::UNIX_EPOCH)) - secs(smtime)).abs() <= 2;
                     if same && req.skip_existing {
-                        sh.copied.fetch_add(0, Relaxed);
                         fin(i, Ok(None));
                         continue;
                     }
-                    fin_path = unique(&fin_path);
+                    // Something else is there under this name. Copy and verify first; once the
+                    // new copy is known good, `place` compares and decides whether to replace it
+                    // (a damaged or unfinished copy of this file) or keep it (a different file).
                 }
                 if let Some(parent) = fin_path.parent() {
                     if let Err(e) = ensure_dir(&sh, parent) {
@@ -886,15 +897,19 @@ fn run(app: Emit, req: IngestRequest, sh: Arc<Shared>, sizes: Vec<u64>, total: u
                                     } else {
                                         let r = if req.verify == "size" {
                                             match std::fs::metadata(&part) {
-                                                Ok(m) if m.len() == ssize => commit(&part, &fin_path, smtime),
+                                                Ok(m) if m.len() == ssize => place(&part, &fin_path, smtime, &hash, &req),
                                                 Ok(m) => Err(format!("size mismatch {}: {} ≠ {}", fin_path.display(), m.len(), ssize)),
                                                 Err(e) => Err(e.to_string()),
                                             }
                                         } else {
-                                            commit(&part, &fin_path, smtime)
+                                            place(&part, &fin_path, smtime, &hash, &req)
                                         };
-                                        rep.lock().push(ReportRow { dest_root: di, path: fin_path.clone(), size: ssize, mtime: secs(smtime), hash: hash.clone(), status: if r.is_ok() { "copied".into() } else { "failed".into() } });
-                                        fin(i, r.map(|_| Some(fin_path.to_string_lossy().to_string())));
+                                        let r = settle(&states[i], r, &fin_path);
+                                        if !matches!(r, Ok(None)) {
+                                            let path = r.as_ref().ok().and_then(|o| o.as_deref()).map(PathBuf::from).unwrap_or_else(|| fin_path.clone());
+                                            rep.lock().push(ReportRow { dest_root: di, path, size: ssize, mtime: secs(smtime), hash: hash.clone(), status: if r.is_ok() { "copied".into() } else { "failed".into() } });
+                                        }
+                                        fin(i, r);
                                     }
                                 }
                                 Err(e) => {
@@ -1002,6 +1017,103 @@ fn commit(part: &Path, fin: &Path, mtime: std::time::SystemTime) -> Result<(), S
         let _ = std::fs::remove_file(part);
         format!("rename {}: {e}", fin.display())
     })
+}
+
+/// What happened when a verified copy was put in place.
+#[derive(Debug, PartialEq)]
+pub enum Placed {
+    /// nothing was there
+    New,
+    /// an earlier copy of this same file was damaged (same size, different content) or
+    /// unfinished (the start of this file): it was replaced
+    Replaced(&'static str),
+    /// the file already there has the same content: left alone (skip-existing on)
+    Identical,
+    /// a different file of the same name was there: kept, new copy saved under this name
+    Renamed(PathBuf),
+}
+
+/// Put a verified `part` at `fin`. If a file is already at `fin`, compare it with the new copy:
+/// the same content is kept, a damaged or unfinished copy of the same file is replaced, and a
+/// different file (different size, not a cut-off copy) is never overwritten.
+pub fn place_verified(part: &Path, fin: &Path, mtime: std::time::SystemTime, hash: &str, alg: &str, skip_existing: bool) -> Result<Placed, String> {
+    let Ok(old) = std::fs::metadata(fin) else {
+        commit(part, fin, mtime)?;
+        return Ok(Placed::New);
+    };
+    let new_len = std::fs::metadata(part).map(|m| m.len()).map_err(|e| e.to_string())?;
+    let outcome = if old.len() == new_len {
+        let same = if hash.is_empty() {
+            same_bytes(fin, part, new_len)
+        } else {
+            crate::hashing::hash_file(fin, alg, |_| true).map(|h| h == hash).unwrap_or(false)
+        };
+        if same {
+            Placed::Identical
+        } else {
+            Placed::Replaced("a damaged copy (same size, different content)")
+        }
+    } else if old.len() < new_len && same_bytes(fin, part, old.len()) {
+        Placed::Replaced("an unfinished copy")
+    } else {
+        Placed::Renamed(unique(fin))
+    };
+    match outcome {
+        Placed::Identical if skip_existing => {
+            let _ = std::fs::remove_file(part);
+            // match the source date so the next ingest skips it without reading it
+            if let Ok(f) = OpenOptions::new().write(true).open(fin) {
+                let _ = f.set_times(std::fs::FileTimes::new().set_modified(mtime).set_accessed(mtime));
+            }
+            Ok(Placed::Identical)
+        }
+        Placed::Identical => commit(part, fin, mtime).map(|_| Placed::New),
+        Placed::Replaced(why) => commit(part, fin, mtime).map(|_| Placed::Replaced(why)), // rename is atomic
+        Placed::Renamed(to) => commit(part, &to, mtime).map(|_| Placed::Renamed(to)),
+        Placed::New => unreachable!(),
+    }
+}
+
+fn place(part: &Path, fin: &Path, mtime: std::time::SystemTime, hash: &str, req: &IngestRequest) -> Result<Placed, String> {
+    place_verified(part, fin, mtime, hash, &req.hash, req.skip_existing)
+}
+
+/// Turn a placing outcome into what the completion handler expects (the final path, or None
+/// for "left as it was"), noting replacements and renames for the user.
+fn settle(st: &FileState, r: Result<Placed, String>, fin: &Path) -> Result<Option<String>, String> {
+    let shown = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    match r? {
+        Placed::New => Ok(Some(fin.to_string_lossy().to_string())),
+        Placed::Identical => Ok(None),
+        Placed::Replaced(why) => {
+            st.notes.lock().push(format!("Replaced {why} at {}", fin.display()));
+            Ok(Some(fin.to_string_lossy().to_string()))
+        }
+        Placed::Renamed(to) => {
+            st.notes.lock().push(format!("A different file named {} was already at {}; it was kept and this one saved as {}", shown(fin), fin.parent().map(|p| p.display().to_string()).unwrap_or_default(), shown(&to)));
+            Ok(Some(to.to_string_lossy().to_string()))
+        }
+    }
+}
+
+/// Whether the first `len` bytes of two files are the same.
+fn same_bytes(a: &Path, b: &Path, len: u64) -> bool {
+    use std::io::Read;
+    let (Ok(fa), Ok(fb)) = (std::fs::File::open(a), std::fs::File::open(b)) else { return false };
+    let (mut fa, mut fb) = (fa.take(len), fb.take(len));
+    let (mut ba, mut bb) = (vec![0u8; 1 << 20], vec![0u8; 1 << 20]);
+    loop {
+        let na = match fa.read(&mut ba) {
+            Ok(n) => n,
+            Err(_) => return false,
+        };
+        if na == 0 {
+            return true;
+        }
+        if fb.read_exact(&mut bb[..na]).is_err() || ba[..na] != bb[..na] {
+            return false;
+        }
+    }
 }
 
 fn unique(p: &Path) -> PathBuf {

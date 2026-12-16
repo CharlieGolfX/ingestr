@@ -145,6 +145,8 @@ export interface Job {
   progress: Progress | null;
   done: DoneEvent | null;
   failures: FileEvent[];
+  /** replacements of damaged copies and same-name conflicts, shown in Activity */
+  notes: string[];
   started: number;
   auto: boolean;
   /** ingest folder relative to each destination (where reports go) */
@@ -644,6 +646,7 @@ export async function ingestFiles(source: string, files: FileEntry[], opts: { au
     progress: null,
     done: null,
     failures: [],
+    notes: [],
     started: Date.now(),
     auto: !!opts.auto,
     folderRel: p.reportRel,
@@ -720,6 +723,7 @@ export async function resumePending(req: IngestRequest) {
       progress: null,
       done: null,
       failures: [],
+      notes: [],
       started: Date.now(),
       auto: false,
     });
@@ -873,6 +877,7 @@ export async function boot() {
   await listen<FileEvent>("ingest-file", (e) => {
     const j = ui.jobs.find((j) => j.id === e.payload.job_id);
     if (!j) return;
+    if (e.payload.notes?.length) j.notes.push(...e.payload.notes);
     if (e.payload.status === "failed") {
       j.failures.push(e.payload);
       return;

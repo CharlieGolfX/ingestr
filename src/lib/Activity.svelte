@@ -19,6 +19,15 @@
     return reports.find((r) => /[\\/]ascmhl[\\/]/.test(r)) ?? reports.find((r) => r.endsWith(".mhl")) ?? reports[0];
   }
 
+  function noteSummary(notes: string[]): string {
+    const replaced = notes.filter((n) => n.startsWith("Replaced")).length;
+    const kept = notes.length - replaced;
+    const parts = [];
+    if (replaced) parts.push(`Replaced ${replaced} damaged or unfinished earlier ${replaced === 1 ? "copy" : "copies"}`);
+    if (kept) parts.push(`${kept} different same-name ${kept === 1 ? "file" : "files"} kept; new ${kept === 1 ? "copy" : "copies"} saved as _1`);
+    return parts.join(" · ");
+  }
+
   function clearDone() {
     ui.jobs = ui.jobs.filter((j) => j.status === "running");
     ui.tasks = ui.tasks.filter((t) => t.status === "running");
@@ -148,8 +157,19 @@
                   {j.done.ok} copied{j.done.skipped ? ` · ${j.done.skipped} skipped (already there)` : ""}{j.done.failed ? ` · ${j.done.failed} failed` : ""}
                   · {bytes(j.done.bytes)} in {j.done.seconds.toFixed(1)}s · avg {speed(j.done.seconds ? j.done.bytes / j.done.seconds : 0)}
                 {/if}
-                {#if j.done.errors.length}<span class="more">{expanded === j.id ? "hide" : "details"}</span>{/if}
+                {#if j.done.errors.length || j.notes.length}<span class="more">{expanded === j.id ? "hide" : "details"}</span>{/if}
               </div>
+              {#if j.notes.length}
+                <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+                <div class="line2 notice" onclick={() => (expanded = expanded === j.id ? null : j.id)}>
+                  {noteSummary(j.notes)}
+                </div>
+              {/if}
+              {#if expanded === j.id && j.notes.length}
+                <ul class="notes">
+                  {#each j.notes as n, i (i)}<li>{n}</li>{/each}
+                </ul>
+              {/if}
               {#if expanded === j.id && j.done.errors.length}
                 <ul class="errors">
                   {#each j.done.errors as e, i (i)}<li>{e}</li>{/each}
@@ -347,6 +367,18 @@
   .more {
     color: var(--info);
     margin-left: 6px;
+  }
+  .notice {
+    color: var(--accent);
+  }
+  .notes {
+    margin: 6px 0 0;
+    padding-left: 18px;
+    font-size: 11.5px;
+    color: var(--text-2);
+    max-height: 120px;
+    overflow: auto;
+    user-select: text;
   }
   .errors {
     margin: 6px 0 0;

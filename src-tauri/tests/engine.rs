@@ -199,13 +199,112 @@ fn second_run_skips_files_already_there() {
     assert_eq!(again["ok"], 0);
 }
 
+/// Like `run`, but also returns the notes attached to file events (replacements, renames).
+fn run_noted(r: IngestRequest) -> (serde_json::Value, Vec<String>) {
+    init();
+    let (tx, rx) = mpsc::channel::<serde_json::Value>();
+    let notes = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (tx, n2) = (Mutex::new(tx), notes.clone());
+    let emit: ingest::Emit = Arc::new(move |name: &str, v: serde_json::Value| match name {
+        "ingest-done" => {
+            let _ = tx.lock().unwrap().send(v);
+        }
+        "ingest-file" => {
+            for n in v["notes"].as_array().into_iter().flatten() {
+                n2.lock().unwrap().push(n.as_str().unwrap_or_default().to_string());
+            }
+        }
+        _ => {}
+    });
+    ingest::start(emit, r).expect("ingest should start");
+    let done = rx.recv_timeout(Duration::from_secs(60)).expect("ingest should finish");
+    let notes = notes.lock().unwrap().clone();
+    (done, notes)
+}
+
+#[test]
+fn damaged_earlier_copy_is_replaced() {
+    for verify in ["hash", "size", "off"] {
+        let src = Tmp::new("src");
+        let d = Tmp::new("d");
+        write(&src.path("C001.MP4"), 300_000, 1);
+        age(&src.path("C001.MP4"));
+        assert_eq!(run(req("dmg-1", &src, &["C001.MP4"], &[&d]))["ok"], 1);
+        // flip one byte in the backup: same size, different content (and a new date)
+        let mut b = std::fs::read(d.path("job/C001.MP4")).unwrap();
+        b[123_456] ^= 0xff;
+        std::fs::write(d.path("job/C001.MP4"), b).unwrap();
+
+        let mut r = req("dmg-2", &src, &["C001.MP4"], &[&d]);
+        r.verify = verify.into();
+        let (done, notes) = run_noted(r);
+        assert_eq!((done["ok"].as_u64(), done["failed"].as_u64()), (Some(1), Some(0)), "{verify}: {done}");
+        assert_eq!(std::fs::read(d.path("job/C001.MP4")).unwrap(), std::fs::read(src.path("C001.MP4")).unwrap(), "{verify}: repaired in place");
+        assert!(!d.path("job/C001_1.MP4").exists(), "{verify}: no second copy");
+        assert!(notes.len() == 1 && notes[0].contains("Replaced a damaged copy"), "{verify}: {notes:?}");
+        assert!(files_named(&d.0, ".ingestrpart").is_empty());
+    }
+}
+
+#[test]
+fn unfinished_earlier_copy_is_replaced() {
+    let src = Tmp::new("src");
+    let d = Tmp::new("d");
+    write(&src.path("C001.MP4"), 300_000, 1);
+    // e.g. a Finder copy that was interrupted: the start of the file only
+    let whole = std::fs::read(src.path("C001.MP4")).unwrap();
+    std::fs::create_dir_all(d.path("job")).unwrap();
+    std::fs::write(d.path("job/C001.MP4"), &whole[..120_000]).unwrap();
+
+    let (done, notes) = run_noted(req("cut", &src, &["C001.MP4"], &[&d]));
+    assert_eq!(done["ok"], 1, "{done}");
+    assert_eq!(std::fs::read(d.path("job/C001.MP4")).unwrap(), whole);
+    assert!(!d.path("job/C001_1.MP4").exists());
+    assert!(notes[0].contains("unfinished copy"), "{notes:?}");
+}
+
+#[test]
+fn identical_copy_with_another_date_is_left_alone() {
+    let src = Tmp::new("src");
+    let d = Tmp::new("d");
+    write(&src.path("C001.MP4"), 300_000, 1);
+    age(&src.path("C001.MP4"));
+    write(&d.path("job/C001.MP4"), 300_000, 1); // same bytes, but today's date
+    let before = std::fs::metadata(d.path("job/C001.MP4")).unwrap().ino_or_len();
+
+    let (done, notes) = run_noted(req("same", &src, &["C001.MP4"], &[&d]));
+    assert_eq!((done["skipped"].as_u64(), done["ok"].as_u64()), (Some(1), Some(0)), "{done}");
+    assert!(notes.is_empty(), "{notes:?}");
+    assert!(!d.path("job/C001_1.MP4").exists());
+    assert_eq!(std::fs::metadata(d.path("job/C001.MP4")).unwrap().ino_or_len(), before, "not rewritten");
+    assert_eq!(mtime(&d.path("job/C001.MP4")), mtime(&src.path("C001.MP4")), "date matched, so the next run skips it without reading");
+    let again = run(req("same-2", &src, &["C001.MP4"], &[&d]));
+    assert_eq!(again["skipped"], 1);
+}
+
+trait InoOrLen {
+    fn ino_or_len(&self) -> u64;
+}
+impl InoOrLen for std::fs::Metadata {
+    #[cfg(unix)]
+    fn ino_or_len(&self) -> u64 {
+        std::os::unix::fs::MetadataExt::ino(self)
+    }
+    #[cfg(not(unix))]
+    fn ino_or_len(&self) -> u64 {
+        self.len()
+    }
+}
+
 #[test]
 fn changed_file_with_same_name_is_kept_alongside() {
     let src = Tmp::new("src");
     let d = Tmp::new("d");
     write(&d.path("job/C001.MP4"), 50, 9); // a different file already at the destination
     write(&src.path("C001.MP4"), 100_000, 1);
-    assert_eq!(run(req("unique", &src, &["C001.MP4"], &[&d]))["ok"], 1);
+    let (done, notes) = run_noted(req("unique", &src, &["C001.MP4"], &[&d]));
+    assert_eq!(done["ok"], 1);
+    assert!(notes[0].contains("was kept and this one saved as C001_1.MP4"), "{notes:?}");
     assert_eq!(std::fs::read(d.path("job/C001.MP4")).unwrap().len(), 50, "existing file untouched");
     assert_eq!(std::fs::read(d.path("job/C001_1.MP4")).unwrap(), std::fs::read(src.path("C001.MP4")).unwrap());
 }
@@ -288,6 +387,12 @@ fn partial_cleanup_only_touches_partial_files() {
 }
 
 // ------------------------------------------------------------------ history
+
+/// Give a file a date in the past, like footage shot days before the ingest.
+fn age(p: &Path) {
+    let f = std::fs::OpenOptions::new().write(true).open(p).unwrap();
+    f.set_modified(std::time::SystemTime::now() - Duration::from_secs(3 * 86_400)).unwrap();
+}
 
 fn mtime(p: &Path) -> i64 {
     std::fs::metadata(p).unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64

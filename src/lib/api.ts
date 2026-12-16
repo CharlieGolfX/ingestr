@@ -111,6 +111,8 @@ export interface FileEvent {
   hash: string;
   error: string | null;
   dests: string[];
+  /** a damaged earlier copy replaced, or a different same-named file kept (new one saved as _1) */
+  notes?: string[];
 }
 
 export interface DoneEvent {

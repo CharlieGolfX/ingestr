@@ -72,6 +72,7 @@ How:
 - Folder tokens `{date:dd.mm.yyyy}` / `{shootdate:yyyy/mm}` take any yyyy/yy/mm/dd pattern.
 - The preview cache has a size limit (Settings → Tools & data), least recently used first.
 - Light and dark appearance (follows the system by default); keyboard focus is always visible and the file list is labelled for screen readers.
+- Re-ingesting repairs backups: an earlier copy that is damaged (same size, different content) or unfinished (cut off) is replaced once the new copy is verified; a different file with the same name is never overwritten (the new one is saved as `_1`). Both are listed in Activity.
 - Several cards can ingest at once; each card row has an *Ingest new* button.
 - Automation: open cards on insert, pre-select new files, **auto-ingest** on insert,
   eject after success, plus a system notification when done.
