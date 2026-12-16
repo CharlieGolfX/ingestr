@@ -226,6 +226,9 @@ select:focus {
 .seg button {
   height: 24px;
   padding: 0 9px;
+  /* Segments keep their label on one line; the row around them wraps or compacts instead. */
+  white-space: nowrap;
+  flex: none;
   border-radius: 5px;
   color: var(--text-2);
   font-weight: 500;

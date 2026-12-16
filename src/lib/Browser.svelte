@@ -336,7 +336,7 @@
         {#if vol?.kind !== "camera"}
           <label class="card-toggle nodrag" title="Scan everything at once and treat it like a camera card: new files are pre-selected and it can auto-ingest. Use for camera SSDs and recorders, not big drives.">
             <button class="switch" role="switch" aria-checked={isRecursive(ui.source)} class:on={isRecursive(ui.source)} onclick={() => ui.source && setTreatAsCard(ui.source, !isRecursive(ui.source))} aria-label="Treat as card"></button>
-            Treat as card
+            <span class="lbl">Treat as card</span>
           </label>
         {/if}
         <button class="btn ghost icon nodrag" title="Rescan" onclick={() => rescan()}>
@@ -361,16 +361,16 @@
     <div class="filters">
       <div class="seg">
         {#each FILTERS as f (f.k)}
-          <button class:on={ui.filter === f.k} onclick={() => (ui.filter = f.k)} disabled={f.k !== "media" && !filterCounts[f.k]}>
+          <button class:on={ui.filter === f.k} onclick={() => (ui.filter = f.k)} disabled={f.k !== "media" && !filterCounts[f.k]} title={f.label} aria-label="{f.label}, {filterCounts[f.k]}">
             <Icon name={f.icon} size={13} />
-            {f.label}
+            <span class="lbl">{f.label}</span>
             <span class="n">{filterCounts[f.k]}</span>
           </button>
         {/each}
       </div>
       <label class="chk" title="Show only files that have not been ingested before">
         <button class="switch" role="switch" aria-checked={ui.onlyNew} class:on={ui.onlyNew} onclick={() => (ui.onlyNew = !ui.onlyNew)} aria-label="Only new"></button>
-        New only
+        <span class="lbl">New only</span>
       </label>
       <select bind:value={ui.flagFilter} class="sort" title="Filter by pick/reject and rating">
         <option value="all">All flags</option>
@@ -378,8 +378,8 @@
         <option value="norejects">Hide rejects</option>
         <option value="rated">Rated only</option>
       </select>
-      <div class="spacer"></div>
-      <select bind:value={ui.sort} class="sort">
+      <div class="right">
+      <select bind:value={ui.sort} class="sort" title="Sort by">
         <option value="name">Name</option>
         <option value="date">Date</option>
         <option value="size">Size</option>
@@ -387,8 +387,9 @@
       </select>
       <button class="btn ghost icon" title="Reverse order" onclick={() => (ui.sortDesc = !ui.sortDesc)}>{ui.sortDesc ? "↓" : "↑"}</button>
       {#if settings.view === "grid"}
-        <input class="zoom" type="range" min="110" max="420" step="2" bind:value={settings.tile} title="Thumbnail size (+/−)" />
+        <input class="zoom" type="range" min="110" max="420" step="2" bind:value={settings.tile} title="Thumbnail size (+/−)" aria-label="Thumbnail size" />
       {/if}
+      </div>
     </div>
   {/if}
 
@@ -545,6 +546,9 @@
     flex-direction: column;
     min-width: 0;
     min-height: 0;
+    /* Never paint over the inspector; children size themselves against this width. */
+    overflow: hidden;
+    container-type: inline-size;
     background: var(--bg);
   }
   .toolbar {
@@ -721,7 +725,8 @@
     border-radius: 6px;
     padding: 0 8px;
     color: var(--muted);
-    width: 200px;
+    flex: 0 1 200px;
+    min-width: 110px;
   }
   .search input {
     border: 0;
@@ -731,8 +736,9 @@
   }
   .filters {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 12px;
+    gap: 6px 12px;
     padding: 8px 14px;
     border-bottom: 1px solid var(--line);
     flex: none;
@@ -759,6 +765,33 @@
   .zoom {
     width: 90px;
     accent-color: var(--accent);
+  }
+  .filters .right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-left: auto;
+  }
+  .filters > * {
+    flex: none;
+  }
+  /* Narrow windows: icons + counts only (names stay in the tooltip and for screen readers). */
+  @container (max-width: 980px) {
+    .filters .seg .lbl {
+      display: none;
+    }
+    .filters .seg button {
+      padding: 0 7px;
+    }
+  }
+  @container (max-width: 760px) {
+    .card-toggle .lbl,
+    .hint {
+      display: none;
+    }
+    .zoom {
+      width: 64px;
+    }
   }
   .viewport {
     flex: 1;
