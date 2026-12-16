@@ -71,6 +71,7 @@ fn req(id: &str, src_root: &Tmp, files: &[&str], dests: &[&Tmp]) -> IngestReques
         skip_existing: true,
         mhl: true,
         mhl_format: "both".into(),
+        xmp: vec![],
         report_rel: "job".into(),
     }
 }
@@ -320,4 +321,24 @@ fn old_history_rows_without_fingerprint_match_exactly() {
     let p = t.path("C0001.MP4");
     assert!(h.contains(&p, "C0001.MP4", 1000, 1_700_000_000));
     assert!(!h.contains(&p, "C0001.MP4", 1000, 1_700_003_600));
+}
+
+// ------------------------------------------------------------------ ratings
+
+#[test]
+fn ratings_become_xmp_sidecars_without_overwriting_existing_ones() {
+    let src = Tmp::new("src");
+    let d = Tmp::new("d");
+    write(&src.path("DSC0001.ARW"), 1000, 1);
+    write(&src.path("DSC0002.ARW"), 1000, 2);
+    write(&d.path("job/DSC0002.xmp"), 5, 9); // already there: keep it
+    let mut r = req("xmp", &src, &["DSC0001.ARW", "DSC0002.ARW"], &[&d]);
+    r.xmp = vec![
+        ingest::XmpRating { rel: "job/DSC0001.xmp".into(), rating: 4, label: Some("Pick".into()) },
+        ingest::XmpRating { rel: "job/DSC0002.xmp".into(), rating: -1, label: None },
+    ];
+    assert_eq!(run(r)["ok"], 2);
+    let x = std::fs::read_to_string(d.path("job/DSC0001.xmp")).unwrap();
+    assert!(x.contains("xmp:Rating=\"4\"") && x.contains("xmp:Label=\"Pick\""), "{x}");
+    assert_eq!(std::fs::read(d.path("job/DSC0002.xmp")).unwrap().len(), 5);
 }

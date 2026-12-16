@@ -64,6 +64,9 @@ How:
 - Free space, read-only and disconnected destinations are checked before starting.
 - Network failures are retried with backoff (3 attempts). One failing destination
   never stops the others.
+- Presets save destinations, naming, verification and report options under a name.
+- Cull before ingest: 0–5 stars, P pick, X reject, U clear; filter by flag and select only
+  picks. Ratings of RAW files are saved as XMP sidecars (Lightroom, Bridge, Capture One).
 - Automation: open cards on insert, pre-select new files, **auto-ingest** on insert,
   eject after success, plus a system notification when done.
 

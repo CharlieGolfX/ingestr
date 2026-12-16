@@ -2,7 +2,7 @@
   import Icon from "./Icon.svelte";
   import { api, fileUrl, previewUrl, thumbUrl, type AvMeta, type FileEntry, type PhotoMeta } from "./api";
   import { bytes, dateTime, duration, resolution } from "./format";
-  import { selection, ui, visibleFiles } from "./store.svelte";
+  import { flag, rate, ratingOf, selection, ui, visibleFiles } from "./store.svelte";
 
   const files = $derived(visibleFiles());
   const idx = $derived(files.findIndex((f) => f.path === ui.viewer));
@@ -112,8 +112,21 @@
         go(-1);
         break;
       case "s":
-      case "x":
         toggleSel();
+        break;
+      case "0":
+      case "1":
+      case "2":
+      case "3":
+      case "4":
+      case "5":
+        if (file && !e.metaKey && !e.ctrlKey && !e.altKey) rate([file.path], +e.key);
+        else return;
+        break;
+      case "p":
+      case "x":
+      case "u":
+        if (file) flag([file.path], e.key === "p" ? "pick" : e.key === "x" ? "reject" : null);
         break;
       case "z":
         zoom = !zoom;
@@ -195,6 +208,12 @@
         <span class="name">{file.name}</span>
         <span class="pos">{idx + 1} / {files.length}</span>
         {#if file.ingested}<span class="ing">✓ Ingested</span>{/if}
+        {#if ratingOf(file.path).flag === "pick"}<span class="fl pick">⚑ Pick</span>{:else if ratingOf(file.path).flag === "reject"}<span class="fl reject">✕ Rejected</span>{/if}
+        <span class="rate" role="group" aria-label="Rating">
+          {#each [1, 2, 3, 4, 5] as n (n)}
+            <button class:on={ratingOf(file.path).stars >= n} title="{n} star{n === 1 ? '' : 's'} ({n})" aria-label="{n} stars" onclick={() => rate([file!.path], ratingOf(file!.path).stars === n ? 0 : n)}>★</button>
+          {/each}
+        </span>
       </div>
       <div class="actions">
         <button class="btn" class:primary={selection.has(file.path)} onclick={toggleSel} title="Toggle selection (S)">
@@ -263,7 +282,7 @@
         <div class="kv"><span class="k">{k}</span><span class="v">{v}</span></div>
       {/each}
       <div class="keys">
-        <span class="kbd">←</span><span class="kbd">→</span> browse <span class="kbd">S</span> select
+        <span class="kbd">←</span><span class="kbd">→</span> browse <span class="kbd">S</span> select <span class="kbd">0</span>–<span class="kbd">5</span> rate <span class="kbd">P</span>/<span class="kbd">X</span>/<span class="kbd">U</span> pick/reject/clear
         {#if isImage}<span class="kbd">Z</span> 100%{/if}
         {#if isVideo || isAudio}<span class="kbd">J</span><span class="kbd">K</span><span class="kbd">L</span> shuttle{/if}
         {#if isVideo}<span class="kbd">,</span><span class="kbd">.</span> frame{/if}
@@ -296,6 +315,26 @@
     padding: 0 10px 0 16px;
     border-bottom: 1px solid var(--line);
     flex: none;
+  }
+  .rate button {
+    background: none;
+    border: 0;
+    padding: 0 1px;
+    font-size: 14px;
+    color: var(--panel-3);
+    cursor: pointer;
+  }
+  .rate button.on {
+    color: var(--accent);
+  }
+  .fl {
+    font-size: 11.5px;
+  }
+  .fl.pick {
+    color: var(--ok);
+  }
+  .fl.reject {
+    color: var(--err);
   }
   .nm {
     display: flex;

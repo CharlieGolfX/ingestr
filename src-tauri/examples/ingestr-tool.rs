@@ -116,6 +116,7 @@ fn main() {
                     skip_existing: true,
                     mhl: true,
                     mhl_format: "asc".into(),
+                    xmp: vec![],
                     report_rel: "job".into(),
                 },
             )

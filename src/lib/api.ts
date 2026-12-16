@@ -139,6 +139,8 @@ export interface IngestRequest {
   mhl: boolean;
   mhl_format: "asc" | "classic" | "both";
   report_rel: string;
+  /** XMP sidecars with ratings/picks to create next to RAW files at each destination */
+  xmp?: { rel: string; rating: number; label: string | null }[];
 }
 
 export interface VerifyProgress {

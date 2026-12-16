@@ -1,5 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
-import { SvelteSet } from "svelte/reactivity";
+import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import { api, type DoneEvent, type FileEntry, type FileEvent, type IngestRequest, type Kind, type PathInfo, type Progress, type ScanResult, type Volume } from "./api";
 import { bytes, speed } from "./format";
 import { plan } from "./template";
@@ -11,6 +11,28 @@ export interface Destination {
   path: string;
   label: string;
   enabled: boolean;
+}
+
+/** Settings a preset stores: where and how to ingest, not what (project/camera are per shoot). */
+export const PRESET_KEYS = [
+  "destinations",
+  "folderTemplate",
+  "keepStructure",
+  "renameTemplate",
+  "verify",
+  "hash",
+  "parallel",
+  "skipExisting",
+  "mhl",
+  "mhlFormat",
+  "includeSidecars",
+] as const;
+export type PresetKey = (typeof PRESET_KEYS)[number];
+
+export interface Preset {
+  id: string;
+  name: string;
+  values: Partial<Pick<Settings, PresetKey>>;
 }
 
 export interface Settings {
@@ -32,6 +54,9 @@ export interface Settings {
   autoOpenCards: boolean;
   selectNewOnOpen: boolean;
   notifyOnFinish: boolean;
+  writeRatingsXmp: boolean;
+  presets: Preset[];
+  activePreset: string | null;
   sources: string[];
   tile: number;
   view: "grid" | "list";
@@ -56,6 +81,9 @@ const DEFAULTS: Settings = {
   autoOpenCards: true,
   selectNewOnOpen: true,
   notifyOnFinish: true,
+  writeRatingsXmp: true,
+  presets: [],
+  activePreset: null,
   sources: [],
   tile: 176,
   view: "grid",
@@ -80,6 +108,7 @@ $effect.root(() => {
 // ------------------------------------------------------------------ app state
 
 export type Filter = "media" | "photo" | "video" | "audio" | "other";
+export type FlagFilter = "all" | "picks" | "norejects" | "rated";
 export type SortKey = "name" | "date" | "size" | "type";
 
 export interface Job {
@@ -112,6 +141,7 @@ export const ui = $state({
   folder: "",
   filter: "media" as Filter,
   onlyNew: false,
+  flagFilter: "all" as FlagFilter,
   search: "",
   sort: "name" as SortKey,
   sortDesc: false,
@@ -136,6 +166,82 @@ export const ui = $state({
  */
 export const scans: Record<string, ScanResult> = $state({});
 export const selection = new SvelteSet<string>();
+
+// ------------------------------------------------------------------ ratings / picks (culling)
+
+export interface Rating {
+  stars: number; // 0-5
+  flag: "pick" | "reject" | null;
+}
+/** Star ratings and pick/reject flags given before ingest, by file path (this session). */
+export const ratings = new SvelteMap<string, Rating>();
+
+export function ratingOf(path: string): Rating {
+  return ratings.get(path) ?? { stars: 0, flag: null };
+}
+
+function setRating(paths: string[], change: Partial<Rating>) {
+  for (const p of paths) {
+    const r = { ...ratingOf(p), ...change };
+    if (!r.stars && !r.flag) ratings.delete(p);
+    else ratings.set(p, r);
+  }
+}
+export const rate = (paths: string[], stars: number) => setRating(paths, { stars });
+export const flag = (paths: string[], f: Rating["flag"]) => setRating(paths, { flag: f });
+
+function matchesFlag(f: FileEntry): boolean {
+  const r = ratingOf(f.path);
+  switch (ui.flagFilter) {
+    case "picks":
+      return r.flag === "pick";
+    case "norejects":
+      return r.flag !== "reject";
+    case "rated":
+      return r.stars > 0;
+    default:
+      return true;
+  }
+}
+
+// ------------------------------------------------------------------ presets
+
+function snapshot(): Preset["values"] {
+  const v: Record<string, unknown> = {};
+  for (const k of PRESET_KEYS) v[k] = JSON.parse(JSON.stringify(settings[k]));
+  return v as Preset["values"];
+}
+
+export function savePreset(name: string): Preset {
+  const p: Preset = { id: crypto.randomUUID(), name: name.trim() || "Preset", values: snapshot() };
+  settings.presets.push(p);
+  settings.activePreset = p.id;
+  return p;
+}
+
+export function updatePreset(id: string) {
+  const p = settings.presets.find((x) => x.id === id);
+  if (p) p.values = snapshot();
+}
+
+export function applyPreset(id: string) {
+  const p = settings.presets.find((x) => x.id === id);
+  if (!p) return;
+  const target = settings as unknown as Record<string, unknown>;
+  for (const k of PRESET_KEYS) if (k in p.values) target[k] = JSON.parse(JSON.stringify(p.values[k]));
+  settings.activePreset = id;
+  refreshDestInfo();
+}
+
+export function deletePreset(id: string) {
+  settings.presets = settings.presets.filter((x) => x.id !== id);
+  if (settings.activePreset === id) settings.activePreset = null;
+}
+
+/** Whether the current settings still equal what a preset stores. */
+export function presetMatches(p: Preset): boolean {
+  return PRESET_KEYS.every((k) => JSON.stringify(settings[k]) === JSON.stringify(p.values[k]));
+}
 
 const SEP = "\u0000";
 export const folderKey = (source: string, rel: string) => source + SEP + rel;
@@ -200,6 +306,7 @@ export function visibleFiles(): FileEntry[] {
       matchesFilter(f, ui.filter) &&
       (!folder || f.rel.startsWith(folder + "/")) &&
       (!ui.onlyNew || !f.ingested) &&
+      matchesFlag(f) &&
       (!q || f.name.toLowerCase().includes(q)),
   );
   const dir = ui.sortDesc ? -1 : 1;
@@ -379,6 +486,7 @@ export async function startIngest(opts: { auto?: boolean } = {}): Promise<boolea
     return false;
   }
   const p = buildPlan(files);
+  const xmp = settings.writeRatingsXmp ? ratingSidecars(files, p.files) : [];
   const id = crypto.randomUUID().slice(0, 8);
   const label = [settings.project, cardLabel()].filter(Boolean).join(" · ") || "Ingest";
   const total = files.reduce((a, f) => a + f.size + (settings.includeSidecars ? f.sidecar_bytes : 0), 0);
@@ -397,6 +505,7 @@ export async function startIngest(opts: { auto?: boolean } = {}): Promise<boolea
       mhl: settings.mhl,
       mhl_format: settings.mhlFormat,
       report_rel: p.reportRel,
+      xmp,
     });
   } catch (e) {
     toast(String(e), "error", 10000);
@@ -458,6 +567,28 @@ export async function discardPending(req: IngestRequest) {
   } catch (e) {
     toast(String(e), "error");
   }
+}
+
+/**
+ * XMP sidecars carrying ratings for rated/flagged RAW files (what Lightroom, Bridge and
+ * Capture One read). Files that already have an XMP on the card keep it untouched.
+ * Rejects are written as rating -1 (Lightroom/Bridge convention), picks as the label "Pick".
+ */
+export function ratingSidecars(files: FileEntry[], planned: { src: string; rel: string }[]) {
+  const out: { rel: string; rating: number; label: string | null }[] = [];
+  for (const f of files) {
+    const r = ratings.get(f.path);
+    if (!r || f.kind !== "raw" || f.sidecars.some((s) => s.toLowerCase().endsWith(".xmp"))) continue;
+    const dest = planned.find((x) => x.src === f.path);
+    if (!dest) continue;
+    const dot = dest.rel.lastIndexOf(".");
+    out.push({
+      rel: (dot > dest.rel.lastIndexOf("/") ? dest.rel.slice(0, dot) : dest.rel) + ".xmp",
+      rating: r.flag === "reject" ? -1 : r.stars,
+      label: r.flag === "pick" ? "Pick" : null,
+    });
+  }
+  return out;
 }
 
 export async function ejectVolume(v: Volume) {

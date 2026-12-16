@@ -110,6 +110,14 @@
           <p class="note">A 64 GB card shows as {bytes(64e9)}. Decimal matches what card makers and macOS Finder show.</p>
         </section>
         <section>
+          <h3>Ratings</h3>
+          <label class="toggle">
+            <button class="switch" class:on={settings.writeRatingsXmp} onclick={() => (settings.writeRatingsXmp = !settings.writeRatingsXmp)} aria-label="Write XMP"></button>
+            <span>Save star ratings and picks with RAW files as XMP sidecars</span>
+          </label>
+          <p class="note">Rate with 0–5 and flag with P (pick), X (reject) and U (clear) while browsing. Lightroom, Bridge and Capture One read the XMP files. Rejects are saved as rating −1, picks as the label "Pick". An XMP that's already on the card is copied as it is and not changed.</p>
+        </section>
+        <section>
           <h3>Notifications</h3>
           <label class="toggle">
             <button class="switch" class:on={settings.notifyOnFinish} onclick={() => (settings.notifyOnFinish = !settings.notifyOnFinish)} aria-label="Notify"></button>

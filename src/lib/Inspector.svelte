@@ -6,6 +6,12 @@
   import { FOLDER_TOKENS, NAME_TOKENS } from "./template";
   import {
     addDestination,
+    applyPreset,
+    deletePreset,
+    presetMatches,
+    ratingOf,
+    savePreset,
+    updatePreset,
     buildPlan,
     counts,
     currentScan,
@@ -98,6 +104,37 @@
     if (!scan) return;
     for (const f of scan.files) if (matchesFilter(f, "media")) selection.add(f.path);
   }
+  function selectPicks() {
+    if (!scan) return;
+    selection.clear();
+    for (const f of scan.files) if (ratingOf(f.path).flag === "pick") selection.add(f.path);
+    if (!selection.size) toast("No picks here yet. Press P on a file to pick it.", "info");
+  }
+
+  // ---- presets
+  const active = $derived(settings.presets.find((p) => p.id === settings.activePreset) ?? null);
+  const modified = $derived(active ? !presetMatches(active) : false);
+  let naming = $state(false);
+  let presetName = $state("");
+
+  function onPresetChange(e: Event) {
+    const id = (e.currentTarget as HTMLSelectElement).value;
+    if (id) applyPreset(id);
+    else settings.activePreset = null;
+  }
+
+  function confirmSave() {
+    if (!presetName.trim()) return;
+    savePreset(presetName);
+    toast(`Saved preset "${presetName.trim()}"`, "ok");
+    presetName = "";
+    naming = false;
+  }
+
+  function removeActive() {
+    if (active && confirm(`Delete the preset "${active.name}"? Your current settings stay as they are.`)) deletePreset(active.id);
+  }
+
   function selectEverything() {
     if (!scan) return;
     for (const f of scan.files) selection.add(f.path);
@@ -110,6 +147,29 @@
   </div>
 
   <div class="scroll">
+    <!-- presets -->
+    <section class="presets">
+      <h3>Preset {#if modified}<small class="mod" title="Settings differ from the saved preset">modified</small>{/if}</h3>
+      {#if naming}
+        <form class="preset-row" onsubmit={(e) => (e.preventDefault(), confirmSave())}>
+          <!-- svelte-ignore a11y_autofocus -->
+          <input type="text" bind:value={presetName} placeholder="Name, e.g. Wedding" spellcheck="false" autofocus />
+          <button class="btn primary" type="submit" disabled={!presetName.trim()}>Save</button>
+          <button class="btn ghost" type="button" onclick={() => (naming = false)}>Cancel</button>
+        </form>
+      {:else}
+        <div class="preset-row">
+          <select value={settings.activePreset ?? ""} onchange={onPresetChange} aria-label="Preset">
+            <option value="">{settings.presets.length ? "No preset" : "No presets yet"}</option>
+            {#each settings.presets as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
+          </select>
+          {#if active && modified}<button class="btn" title="Save the current settings into {active.name}" onclick={() => updatePreset(active.id)}>Update</button>{/if}
+          <button class="btn ghost icon" title="Save current destinations, naming and verification as a new preset" onclick={() => (naming = true)}><Icon name="plus" size={14} /></button>
+          {#if active}<button class="btn ghost icon" title="Delete this preset" onclick={removeActive}><Icon name="trash" size={13} /></button>{/if}
+        </div>
+      {/if}
+    </section>
+
     <!-- selection -->
     <section>
       <h3>Selection</h3>
@@ -128,6 +188,7 @@
         <div class="row-btns">
           <button class="btn" onclick={selectNew} title="N">New</button>
           <button class="btn" onclick={selectAllMedia} title="⌘A">All media</button>
+          <button class="btn" onclick={selectPicks} title="Only files marked as picks (P)">Picks</button>
           <button class="btn" onclick={selectEverything} title="Every file, including non-media files">Everything</button>
           <button class="btn ghost" onclick={() => selection.clear()}>None</button>
         </div>
@@ -332,6 +393,26 @@
   section {
     padding: 14px 16px;
     border-bottom: 1px solid var(--line);
+  }
+  .presets {
+    padding-bottom: 12px;
+  }
+  .preset-row {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+  }
+  .preset-row select,
+  .preset-row input {
+    flex: 1;
+    min-width: 0;
+  }
+  .mod {
+    font-size: 10px;
+    text-transform: none;
+    letter-spacing: 0;
+    color: var(--accent);
+    font-weight: 500;
   }
   h3 {
     display: flex;

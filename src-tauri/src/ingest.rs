@@ -73,6 +73,42 @@ pub struct IngestRequest {
     pub mhl_format: String,
     /// folder (relative to each destination) where reports are written
     pub report_rel: String,
+    /// XMP sidecars carrying ratings, created next to RAW files at each destination
+    #[serde(default)]
+    pub xmp: Vec<XmpRating>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct XmpRating {
+    /// path of the .xmp relative to each destination root
+    pub rel: String,
+    /// 0-5 stars, -1 = rejected
+    pub rating: i32,
+    pub label: Option<String>,
+}
+
+/// Minimal XMP packet with xmp:Rating (and xmp:Label), as Lightroom, Bridge and Capture One read.
+pub fn xmp_packet(x: &XmpRating) -> String {
+    let label = x.label.as_deref().map(|l| format!(" xmp:Label=\"{}\"", l.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;"))).unwrap_or_default();
+    format!(
+        "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n<x:xmpmeta xmlns:x=\"adobe:ns:meta/\" x:xmptk=\"Ingestr {}\">\n <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n  <rdf:Description rdf:about=\"\" xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\" xmp:Rating=\"{}\"{label}/>\n </rdf:RDF>\n</x:xmpmeta>\n<?xpacket end=\"w\"?>\n",
+        env!("CARGO_PKG_VERSION"),
+        x.rating.clamp(-1, 5)
+    )
+}
+
+/// Create the rating sidecars next to files that made it to each destination. An XMP that
+/// already exists there is never overwritten.
+fn write_rating_sidecars(req: &IngestRequest) {
+    for root in &req.destinations {
+        for x in &req.xmp {
+            let p = join_rel(root, &x.rel);
+            if p.exists() || !p.parent().is_some_and(|d| d.is_dir()) {
+                continue;
+            }
+            let _ = std::fs::write(&p, xmp_packet(x));
+        }
+    }
 }
 
 fn default_mhl_format() -> String {
@@ -908,6 +944,9 @@ fn run(app: Emit, req: IngestRequest, sh: Arc<Shared>, sizes: Vec<u64>, total: u
     // --- history + reports
     history::get().record(&history_rows.lock());
     let cancelled = sh.cancel.load(Relaxed);
+    if !cancelled {
+        write_rating_sidecars(&req);
+    }
     let mut reports = Vec::new();
     // The "Write MHL + CSV report" switch controls both files.
     if !cancelled && req.mhl {

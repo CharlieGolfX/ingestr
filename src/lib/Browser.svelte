@@ -5,7 +5,7 @@
   import { open } from "@tauri-apps/plugin-dialog";
   import { thumbUrl, type FileEntry } from "./api";
   import { bytes, dateTime, shortDateTime } from "./format";
-  import { counts, currentScan, currentVolume, matchesFilter, openFolder as showFolder, openSource, rescan, selectedFiles, selection, settings, sourceName, startIngest, ui, visibleFiles, type Filter } from "./store.svelte";
+  import { counts, currentScan, currentVolume, flag, matchesFilter, openFolder as showFolder, openSource, rate, ratingOf, rescan, selectedFiles, selection, settings, sourceName, startIngest, ui, visibleFiles, type Filter } from "./store.svelte";
 
   const files = $derived(visibleFiles());
   const scan = $derived(currentScan());
@@ -120,12 +120,24 @@
     for (const f of files) if (!f.ingested) selection.add(f.path);
   }
 
+  /** Ratings apply to the selection when the focused file is part of it, else to the focused file. */
+  function rateTargets(): string[] {
+    if (ui.focus && selection.has(ui.focus)) return [...selection];
+    return ui.focus ? [ui.focus] : [...selection];
+  }
+
   function onKey(e: KeyboardEvent) {
     const t = e.target as HTMLElement;
     if (t && (t.tagName === "INPUT" || t.tagName === "SELECT" || t.tagName === "TEXTAREA")) return;
     const mod = e.metaKey || e.ctrlKey;
     if (ui.viewer) return; // viewer handles its own keys
     if (ui.showSettings || ui.verify.open) return; // a dialog is open
+    // ⌥1-5 / Alt+1-5: type filters. Checked by physical key: Alt changes e.key on macOS.
+    if (e.altKey && !mod && /^Digit[1-5]$/.test(e.code)) {
+      ui.filter = (["media", "photo", "video", "audio", "other"] as Filter[])[+e.code.slice(5) - 1];
+      e.preventDefault();
+      return;
+    }
     switch (e.key) {
       case "ArrowRight":
         move(1, e.shiftKey);
@@ -166,13 +178,20 @@
       case "-":
         settings.tile = Math.max(110, settings.tile - 24);
         break;
+      case "0":
       case "1":
       case "2":
       case "3":
       case "4":
       case "5":
         if (mod) return;
-        ui.filter = (["media", "photo", "video", "audio", "other"] as Filter[])[+e.key - 1];
+        rate(rateTargets(), +e.key);
+        break;
+      case "p":
+      case "x":
+      case "u":
+        if (mod) return;
+        flag(rateTargets(), e.key === "p" ? "pick" : e.key === "x" ? "reject" : null);
         break;
       default:
         return;
@@ -304,6 +323,12 @@
         <button class="switch" class:on={ui.onlyNew} onclick={() => (ui.onlyNew = !ui.onlyNew)} aria-label="Only new"></button>
         New only
       </label>
+      <select bind:value={ui.flagFilter} class="sort" title="Filter by pick/reject and rating">
+        <option value="all">All flags</option>
+        <option value="picks">Picks only</option>
+        <option value="norejects">Hide rejects</option>
+        <option value="rated">Rated only</option>
+      </select>
       <div class="spacer"></div>
       <select bind:value={ui.sort} class="sort">
         <option value="name">Name</option>
@@ -350,6 +375,7 @@
           {#if settings.view === "grid"}
             <div
               class="tile"
+              class:rejected={ratingOf(f.path).flag === "reject"}
               class:sel={selection.has(f.path)}
               class:focus={ui.focus === f.path}
               style="transform:translate({p.x}px,{p.y}px);width:{tileW}px"
@@ -377,6 +403,8 @@
                 <span class="ext {f.kind}">{f.ext.toUpperCase() || "—"}</span>
                 {#if f.pair}<span class="pair" title="Paired with {f.pair}">+{f.pair.split(".").pop()?.toUpperCase()}</span>{/if}
                 {#if f.ingested}<span class="done" title="Already ingested"><Icon name="check" size={11} stroke={2.4} /></span>{/if}
+                {#if ratingOf(f.path).flag === "reject"}<span class="flag reject" title="Rejected (X)">✕</span>{:else if ratingOf(f.path).flag === "pick"}<span class="flag pick" title="Pick (P)">⚑</span>{/if}
+                {#if ratingOf(f.path).stars}<span class="stars" title="{ratingOf(f.path).stars} stars">{"★".repeat(ratingOf(f.path).stars)}</span>{/if}
                 <button class="check" onclick={(e) => toggle(e, f, i)} aria-label="Toggle selection">
                   {#if selection.has(f.path)}<Icon name="check" size={12} stroke={2.6} />{/if}
                 </button>
@@ -406,6 +434,8 @@
                 </button>
                 <span class="kind {f.kind}"><Icon name={kindIcon(f.kind)} size={13} /></span>
                 <span class="nm">{f.name}</span>
+                {#if ratingOf(f.path).flag === "pick"}<span class="flag-l pick">⚑</span>{:else if ratingOf(f.path).flag === "reject"}<span class="flag-l reject">✕</span>{/if}
+                {#if ratingOf(f.path).stars}<span class="stars-l">{"★".repeat(ratingOf(f.path).stars)}</span>{/if}
                 {#if f.sidecars.length}<span class="side" title={f.sidecars.map((s) => s.split(/[\\/]/).pop()).join(", ")}>+{f.sidecars.length}</span>{/if}
               </span>
               <span class="c-type">{f.ext.toUpperCase()}</span>
@@ -434,7 +464,7 @@
       <span class:hl={sel.total > 0}>{sel.total} selected{sel.total ? ` (${bytes(sel.size)})` : ""}</span>
       <div class="spacer"></div>
       <span class="hints">
-        <span class="kbd">Space</span> preview <span class="kbd">N</span> select new <span class="kbd">⌘A</span> all <span class="kbd">⌘↩</span> ingest
+        <span class="kbd">Space</span> preview <span class="kbd">0</span>–<span class="kbd">5</span> rate <span class="kbd">P</span> pick <span class="kbd">X</span> reject <span class="kbd">N</span> select new <span class="kbd">⌘↩</span> ingest
       </span>
     </footer>
   {/if}
@@ -474,6 +504,49 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  .flag,
+  .stars {
+    position: absolute;
+    font-size: 11px;
+    line-height: 1;
+    padding: 3px 5px;
+    border-radius: 4px;
+    background: rgba(0, 0, 0, 0.6);
+  }
+  .flag {
+    top: 6px;
+    left: 50%;
+    transform: translateX(-50%);
+  }
+  .flag.pick {
+    color: var(--ok);
+  }
+  .flag.reject {
+    color: var(--err);
+  }
+  .stars {
+    bottom: 6px;
+    left: 6px;
+    color: var(--accent);
+    letter-spacing: 1px;
+  }
+  .tile.rejected .thumb {
+    opacity: 0.45;
+  }
+  .flag-l,
+  .stars-l {
+    font-size: 11px;
+    margin-left: 6px;
+  }
+  .flag-l.pick {
+    color: var(--ok);
+  }
+  .flag-l.reject {
+    color: var(--err);
+  }
+  .stars-l {
+    color: var(--accent);
   }
   .crumb {
     background: none;
