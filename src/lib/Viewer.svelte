@@ -11,7 +11,15 @@
   let photo = $state<PhotoMeta | null>(null);
   let av = $state<AvMeta | null>(null);
   let fullLoaded = $state(false);
-  let zoom = $state(false);
+  // zoom: the image keeps its fitted size and is scaled/panned with a transform
+  let scale = $state(1);
+  let tx = $state(0);
+  let ty = $state(0);
+  let anim = $state(false);
+  let dragging = $state(false);
+  let imgEl = $state<HTMLImageElement | undefined>();
+  let stageEl = $state<HTMLDivElement | undefined>();
+  const zoomed = $derived(scale > 1.001);
   let videoSrc = $state<string | null>(null);
   let proxyBusy = $state(false);
   let mediaError = $state("");
@@ -35,7 +43,7 @@
     photo = null;
     av = null;
     fullLoaded = false;
-    zoom = false;
+    resetZoom(false);
     videoSrc = null;
     mediaError = "";
     peaks = [];
@@ -54,6 +62,139 @@
       api.avMeta(f.path).then((m) => my === token && (av = m)).catch(() => {});
       api.peaks(f.path, 900).then((p) => my === token && (peaks = p)).catch(() => {});
     }
+  });
+
+  function resetZoom(animate = true) {
+    if (animate && zoomed) animateNext();
+    scale = 1;
+    tx = 0;
+    ty = 0;
+  }
+
+  let animTimer: ReturnType<typeof setTimeout> | undefined;
+  function animateNext() {
+    anim = true;
+    clearTimeout(animTimer);
+    animTimer = setTimeout(() => (anim = false), 220);
+  }
+
+  /** scale at which one image pixel is one screen pixel (or 2× for small previews) */
+  function pixelScale() {
+    if (!imgEl || !imgEl.clientWidth) return 2;
+    const n = imgEl.naturalWidth / imgEl.clientWidth;
+    return n > 1.25 ? n : 2;
+  }
+
+  function maxScale() {
+    return Math.max(4, pixelScale() * 2);
+  }
+
+  /** keep the image covering the stage where it is bigger than it */
+  function clampPan() {
+    if (!imgEl) return;
+    const sideways = rot === 90 || rot === 270;
+    const w = (sideways ? imgEl.clientHeight : imgEl.clientWidth) * scale;
+    const h = (sideways ? imgEl.clientWidth : imgEl.clientHeight) * scale;
+    const mx = Math.max(0, (w - stageW) / 2);
+    const my = Math.max(0, (h - stageH) / 2);
+    tx = Math.min(mx, Math.max(-mx, tx));
+    ty = Math.min(my, Math.max(-my, ty));
+  }
+
+  /** zoom to `next`, keeping the image point under (cx, cy) where it is */
+  function zoomAt(next: number, cx?: number, cy?: number) {
+    if (!stageEl) return;
+    const r = stageEl.getBoundingClientRect();
+    const qx = (cx ?? r.left + r.width / 2) - (r.left + r.width / 2);
+    const qy = (cy ?? r.top + r.height / 2) - (r.top + r.height / 2);
+    next = Math.min(maxScale(), Math.max(1, next));
+    tx = qx - (next * (qx - tx)) / scale;
+    ty = qy - (next * (qy - ty)) / scale;
+    scale = next;
+    if (scale <= 1.001) resetZoom(false);
+    else clampPan();
+  }
+
+  function toggleZoom(cx?: number, cy?: number) {
+    animateNext();
+    if (zoomed) resetZoom(false);
+    else zoomAt(pixelScale(), cx, cy);
+  }
+
+  // click toggles, drag pans; a drag must not count as a click
+  let down: { x: number; y: number; tx: number; ty: number; moved: boolean } | null = null;
+  function onImgDown(e: PointerEvent) {
+    if (e.button !== 0) return;
+    down = { x: e.clientX, y: e.clientY, tx, ty, moved: false };
+    if (zoomed) {
+      dragging = true;
+      (e.currentTarget as Element).setPointerCapture(e.pointerId);
+    }
+  }
+  function onImgMove(e: PointerEvent) {
+    if (!down) return;
+    const dx = e.clientX - down.x;
+    const dy = e.clientY - down.y;
+    if (Math.abs(dx) + Math.abs(dy) > 4) down.moved = true;
+    if (dragging) {
+      tx = down.tx + dx;
+      ty = down.ty + dy;
+      clampPan();
+    }
+  }
+  function onImgUp(e: PointerEvent) {
+    const d = down;
+    down = null;
+    dragging = false;
+    if (d && !d.moved && e.button === 0) toggleZoom(e.clientX, e.clientY);
+  }
+
+  // trackpad: pinch (WebKit gesture events, or ctrl+wheel elsewhere) zooms, two-finger scroll pans
+  $effect(() => {
+    const el = stageEl;
+    if (!el) return;
+    const wheel = (e: WheelEvent) => {
+      if (!imgEl || !(file?.kind === "raw" || file?.kind === "photo")) return;
+      const k = e.deltaMode === 1 ? 16 : 1;
+      if (e.ctrlKey) {
+        e.preventDefault();
+        zoomAt(scale * Math.exp(-e.deltaY * k * 0.01), e.clientX, e.clientY);
+      } else if (zoomed) {
+        e.preventDefault();
+        tx -= e.deltaX * k;
+        ty -= e.deltaY * k;
+        clampPan();
+      }
+    };
+    let base = 1;
+    type Gesture = Event & { scale: number; clientX: number; clientY: number };
+    const gStart = (e: Event) => {
+      e.preventDefault();
+      base = scale;
+    };
+    const gChange = (e: Event) => {
+      e.preventDefault();
+      const g = e as Gesture;
+      if (imgEl) zoomAt(base * g.scale, g.clientX, g.clientY);
+    };
+    const gEnd = (e: Event) => e.preventDefault();
+    el.addEventListener("wheel", wheel, { passive: false });
+    el.addEventListener("gesturestart", gStart);
+    el.addEventListener("gesturechange", gChange);
+    el.addEventListener("gestureend", gEnd);
+    return () => {
+      el.removeEventListener("wheel", wheel);
+      el.removeEventListener("gesturestart", gStart);
+      el.removeEventListener("gesturechange", gChange);
+      el.removeEventListener("gestureend", gEnd);
+    };
+  });
+
+  // keep the pan valid when the window is resized
+  $effect(() => {
+    void stageW;
+    void stageH;
+    if (zoomed) clampPan();
   });
 
   async function loadVideo(f: FileEntry, force: boolean, my: number) {
@@ -98,6 +239,12 @@
     const media = videoEl ?? audioEl;
     switch (e.key) {
       case "Escape":
+        if (zoomed) {
+          resetZoom();
+          break;
+        }
+        close();
+        break;
       case " ":
         if (e.key === " " && media && e.shiftKey) {
           media.paused ? media.play() : media.pause();
@@ -129,7 +276,7 @@
         if (file) flag([file.path], e.key === "p" ? "pick" : e.key === "x" ? "reject" : null);
         break;
       case "z":
-        zoom = !zoom;
+        if (isImage) toggleZoom();
         break;
       case "k":
         media?.pause();
@@ -225,7 +372,7 @@
       </div>
     </div>
 
-    <div class="stage" class:zoom bind:clientWidth={stageW} bind:clientHeight={stageH}>
+    <div class="stage" class:zoomed bind:this={stageEl} bind:clientWidth={stageW} bind:clientHeight={stageH}>
       <button class="nav l" onclick={() => go(-1)} disabled={idx <= 0} aria-label="Previous"><Icon name="chevronLeft" size={22} /></button>
       <button class="nav r" onclick={() => go(1)} disabled={idx >= files.length - 1} aria-label="Next"><Icon name="chevron" size={22} /></button>
 
@@ -234,20 +381,23 @@
         {#if !fullLoaded}
           <img class="ph" src={thumbUrl(file.path)} alt="" draggable="false" />
         {/if}
-        <!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_click_events_have_key_events -->
+        <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
         <img
+          bind:this={imgEl}
           class="full"
           class:show={fullLoaded}
+          class:anim
+          class:drag={dragging}
           src={previewUrl(file.path)}
           alt=""
           draggable="false"
           onload={() => (fullLoaded = true)}
-          onclick={() => (zoom = !zoom)}
-          style={zoom
-            ? `transform:rotate(${rot}deg)`
-            : sideways
-              ? `max-width:${stageH - 24}px;max-height:${stageW - 24}px;transform:rotate(${rot}deg)`
-              : `max-width:calc(100% - 24px);max-height:calc(100% - 24px);transform:rotate(${rot}deg)`}
+          onpointerdown={onImgDown}
+          onpointermove={onImgMove}
+          onpointerup={onImgUp}
+          onpointercancel={() => ((down = null), (dragging = false))}
+          ondblclick={(e) => e.preventDefault()}
+          style={`${sideways ? `max-width:${stageH - 24}px;max-height:${stageW - 24}px` : "max-width:calc(100% - 24px);max-height:calc(100% - 24px)"};transform:translate(${tx}px, ${ty}px) scale(${scale}) rotate(${rot}deg)`}
         />
       {:else if isVideo}
         {#if videoSrc}
@@ -283,7 +433,7 @@
       {/each}
       <div class="keys">
         <span class="kbd">←</span><span class="kbd">→</span> browse <span class="kbd">S</span> select <span class="kbd">0</span>–<span class="kbd">5</span> rate <span class="kbd">P</span>/<span class="kbd">X</span>/<span class="kbd">U</span> pick/reject/clear
-        {#if isImage}<span class="kbd">Z</span> 100%{/if}
+        {#if isImage}<span class="kbd">Z</span> zoom{/if}
         {#if isVideo || isAudio}<span class="kbd">J</span><span class="kbd">K</span><span class="kbd">L</span> shuttle{/if}
         {#if isVideo}<span class="kbd">,</span><span class="kbd">.</span> frame{/if}
       </div>
@@ -368,10 +518,6 @@
     overflow: hidden;
     min-height: 0;
   }
-  .stage.zoom {
-    overflow: auto;
-    place-items: start;
-  }
   .stage > img {
     grid-area: 1 / 1;
   }
@@ -387,14 +533,23 @@
     opacity: 0;
     cursor: zoom-in;
     transition: opacity 0.12s;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  .full.anim {
+    transition:
+      opacity 0.12s,
+      transform 0.2s ease;
   }
   .full.show {
     opacity: 1;
   }
-  .zoom .full {
-    cursor: zoom-out;
-    max-width: none;
-    max-height: none;
+  .zoomed .full {
+    cursor: grab;
+  }
+  .zoomed .full.drag {
+    cursor: grabbing;
   }
   video {
     max-width: calc(100% - 24px);
