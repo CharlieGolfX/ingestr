@@ -12,48 +12,56 @@
 //! Only the first and (for video, whose metadata often sits at the end) last 256 KiB are read.
 //! -1 means rejected, 0 unrated, 1-5 stars.
 
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 const CHUNK: u64 = 256 * 1024;
+const DEVICE_CHUNK: u64 = 64 * 1024;
 
-/// The rating of a file on a card, if one was set: sidecar first, then the file itself.
+/// The rating of a file on a card or device, if one was set: sidecar first, then the file itself.
 pub fn read(path: &Path) -> Option<i32> {
-    if let Some(r) = sidecar(path).and_then(|s| std::fs::read(s).ok()).and_then(|b| from_xmp(&b)) {
+    let p = path.to_string_lossy();
+    if let Some(r) = sidecar_of(&p).and_then(|s| crate::source::meta(&s).map(|m| (s, m.0))).and_then(|(s, n)| crate::source::read_at(&s, 0, n.min(4 << 20) as usize)).and_then(|b| from_xmp(&b)) {
         return Some(r);
     }
-    embedded(path)
+    embedded_of(&p)
 }
 
 /// `.xmp` next to the file: `NAME.xmp` (Adobe, any case) or `NAME.EXT.xmp` (darktable, others).
 pub fn sidecar(path: &Path) -> Option<PathBuf> {
-    let dir = path.parent()?;
-    let stem = path.file_stem()?.to_string_lossy().to_lowercase();
-    let full = path.file_name()?.to_string_lossy().to_lowercase();
-    let want = [format!("{stem}.xmp"), format!("{full}.xmp")];
-    std::fs::read_dir(dir)
-        .ok()?
-        .flatten()
-        .map(|e| e.path())
-        .find(|p| p.file_name().is_some_and(|n| want.contains(&n.to_string_lossy().to_lowercase())) && p != path)
+    sidecar_of(&path.to_string_lossy()).map(PathBuf::from)
+}
+
+fn sidecar_of(path: &str) -> Option<String> {
+    let full = crate::source::file_name(path);
+    let stem = Path::new(&full).file_stem()?.to_string_lossy().to_lowercase();
+    let want = [format!("{stem}.xmp"), format!("{}.xmp", full.to_lowercase())];
+    crate::source::siblings(path)
+        .into_iter()
+        .find(|n| *n != full && want.contains(&n.to_lowercase()))
+        .map(|n| crate::source::sibling(path, &n))
 }
 
 /// Rating stored in the file itself.
 pub fn embedded(path: &Path) -> Option<i32> {
-    let mut f = File::open(path).ok()?;
-    let len = f.metadata().ok()?.len();
-    let mut head = vec![0u8; CHUNK.min(len) as usize];
-    f.read_exact(&mut head).ok()?;
+    embedded_of(&path.to_string_lossy())
+}
+
+fn embedded_of(path: &str) -> Option<i32> {
+    let (len, _) = crate::source::meta(path)?;
+    // Over USB from a phone/camera every byte counts: the start of the file holds EXIF and
+    // the XMP of photos, which is where cameras put ratings.
+    let device = crate::source::is_device(path);
+    let head = crate::source::read_at(path, 0, (if device { DEVICE_CHUNK } else { CHUNK }).min(len) as usize)?;
     if let Some(r) = from_xmp(&head).or_else(|| from_tiffs(&head)) {
         return Some(r);
+    }
+    if device {
+        return None;
     }
     // Video (MP4/MOV) keeps its metadata in the moov box, which cameras usually write last.
     if len > CHUNK {
         let start = len.saturating_sub(CHUNK).max(CHUNK);
-        let mut tail = vec![0u8; (len - start) as usize];
-        f.seek(SeekFrom::Start(start)).ok()?;
-        f.read_exact(&mut tail).ok()?;
+        let tail = crate::source::read_at(path, start, (len - start) as usize)?;
         return from_xmp(&tail);
     }
     None

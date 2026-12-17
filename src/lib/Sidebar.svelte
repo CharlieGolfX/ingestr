@@ -3,7 +3,7 @@
   import Icon from "./Icon.svelte";
   import { bytes } from "./format";
   import type { Volume } from "./api";
-  import { addDestination, cardSafety, currentScan, ejectVolume, enabledDestinations, ingestNew, isCard, openFolder, openSource, scans, settings, ui } from "./store.svelte";
+  import { addDestination, cardSafety, currentScan, ejectVolume, enabledDestinations, ingestNew, isCard, isDevice, safeLabel, openFolder, openSource, scans, settings, ui } from "./store.svelte";
 
   const cards = $derived(ui.volumes.filter((v) => v.kind === "camera" || v.kind === "removable"));
   const network = $derived(ui.volumes.filter((v) => v.kind === "network"));
@@ -52,18 +52,22 @@
           onclick={() => openSource(v.mount)}
           onkeydown={(e) => e.key === "Enter" && openSource(v.mount)}
         >
-          <span class="ico" class:cam={isCard(v)}><Icon name={isCard(v) ? "card" : "drive"} /></span>
+          <span class="ico" class:cam={isCard(v)}><Icon name={isDevice(v) ? "phone" : isCard(v) ? "card" : "drive"} /></span>
           <div class="meta">
             <div class="name">
               <span class="label">{v.name}</span>
               {#if busy(v.mount)}<span class="pulse" title="Ingesting"></span>{/if}
               {#if n}<span class="badge">{n} new</span>{/if}
             </div>
-            <div class="sub">{v.hint ?? v.fs.toUpperCase()} · {bytes(v.total - v.free)} of {bytes(v.total)}</div>
-            <div class="bar"><i style="width:{used(v)}%"></i></div>
+            {#if isDevice(v)}
+              <div class="sub" title="Connected over USB as a phone or camera (MTP/PTP), not as a drive">{v.hint ?? "Phone or camera"} · USB</div>
+            {:else}
+              <div class="sub">{v.hint ?? v.fs.toUpperCase()} · {bytes(v.total - v.free)} of {bytes(v.total)}</div>
+              <div class="bar"><i style="width:{used(v)}%"></i></div>
+            {/if}
             {#if safe?.ready}
               <div class="safety ok" title="Every photo, video and audio file has {safe.needed} or more checksum-verified copies">
-                <Icon name="check" size={11} stroke={2.6} /> Safe to format
+                <Icon name="check" size={11} stroke={2.6} /> {safeLabel(v)}
               </div>
             {:else if safe && safe.files && safe.short < safe.files}
               <div class="safety warn" title="{safe.short} of {safe.files} files have fewer than {safe.needed} verified copies">
@@ -84,7 +88,7 @@
           {#if v.ejectable}
             <button
               class="eject"
-              title="Eject"
+              title={isDevice(v) ? "Disconnect (lets other apps use the device; unplug afterwards)" : "Eject"}
               disabled={busy(v.mount)}
               onclick={(e) => {
                 e.stopPropagation();

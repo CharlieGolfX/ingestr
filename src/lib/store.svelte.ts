@@ -425,6 +425,16 @@ export const folderKey = (source: string, rel: string) => source + SEP + rel;
 
 /** Whether a source is scanned as a whole tree (camera cards) or folder by folder. */
 /** A recognised camera card, or a drive/folder the user marked "Treat as card". */
+/** A phone or camera connected over USB without a drive (MTP / PTP). */
+export function isDevice(v: Volume | null | undefined): boolean {
+  return !!v && (v.fs === "mtp" || v.fs === "ptp");
+}
+
+/** What "every file is backed up" means for this source: format a card, clear a phone. */
+export function safeLabel(v: Volume | null | undefined): string {
+  return isDevice(v) ? "Safe to clear" : "Safe to format";
+}
+
 export function isCard(v: Volume): boolean {
   return v.kind === "camera" || settings.cardSources.includes(v.mount);
 }
@@ -948,13 +958,15 @@ export function cardSafety(mount: string): CardSafety | null {
 
 function safetyWarning(v: Volume, c: CardSafety): string {
   const what = c.fresh === c.short ? `${c.short} of ${c.files} files haven't been ingested` : `${c.short} of ${c.files} files don't have ${c.needed} verified ${c.needed === 1 ? "copy" : "copies"} yet${c.fresh ? ` (${c.fresh} not ingested at all)` : ""}`;
+  if (isDevice(v)) return `${v.name} isn't fully backed up: ${what}.\n\nDisconnecting is fine, but don't delete them from the device until they're backed up.`;
   return `${v.name} isn't safe to format: ${what}.\n\nEjecting is fine, but don't format or reuse this card until they're backed up.`;
 }
 
 export async function ejectVolume(v: Volume, opts: { auto?: boolean } = {}) {
   const c = isCard(v) ? cardSafety(v.mount) : null;
   if (c && !c.ready && c.files && !opts.auto) {
-    if (!(await askUser(safetyWarning(v, c), { title: "Card not fully backed up", ok: "Eject Anyway", cancel: "Cancel", warning: true }))) return;
+    const dev = isDevice(v);
+    if (!(await askUser(safetyWarning(v, c), { title: dev ? "Device not fully backed up" : "Card not fully backed up", ok: dev ? "Disconnect Anyway" : "Eject Anyway", cancel: "Cancel", warning: true }))) return;
   }
   try {
     await api.eject(v.mount);

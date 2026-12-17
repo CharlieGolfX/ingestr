@@ -335,7 +335,7 @@ fn durable(f: &File) -> io::Result<()> {
     }
 }
 
-fn read_full(f: &mut File, buf: &mut [u8]) -> io::Result<usize> {
+fn read_full(f: &mut impl Read, buf: &mut [u8]) -> io::Result<usize> {
     let mut n = 0;
     while n < buf.len() {
         match f.read(&mut buf[n..]) {
@@ -353,6 +353,17 @@ fn open_read(p: &Path) -> io::Result<File> {
     no_cache(&f);
     sequential_hint(&f);
     Ok(f)
+}
+
+/// A source file on a card/drive (read without filling the page cache) or on a device.
+fn open_source(p: &Path) -> io::Result<(crate::source::Reader, u64)> {
+    let s = p.to_string_lossy();
+    if crate::source::is_device(&s) {
+        return crate::source::open(&s);
+    }
+    let f = open_read(p)?;
+    let n = f.metadata()?.len();
+    Ok((crate::source::Reader::File(f), n))
 }
 
 fn create_write(p: &Path) -> io::Result<File> {
@@ -405,8 +416,7 @@ fn ensure_dir(sh: &Shared, d: &Path) -> io::Result<()> {
 /// Copy `src` to all `targets` (part files), reading the source once. Returns the
 /// source hash and a per-target result.
 fn copy_fanout(sh: &Shared, src: &Path, targets: &[PathBuf], alg: &str) -> Result<(String, Vec<Result<(), String>>), String> {
-    let mut f = open_read(src).map_err(|e| format!("read {}: {e}", src.display()))?;
-    let size = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let (mut f, size) = open_source(src).map_err(|e| format!("read {}: {e}", src.display()))?;
 
     // Small files: one read, one write per destination. No threads.
     if size as usize <= CHUNK {
@@ -592,10 +602,10 @@ pub fn start(app: Emit, req: IngestRequest) -> Result<(), String> {
     let mut sizes = Vec::with_capacity(req.files.len());
     let mut mtimes = Vec::with_capacity(req.files.len());
     for f in &req.files {
-        let m = std::fs::metadata(&f.src).ok();
-        let s = m.as_ref().map(|m| m.len()).unwrap_or(0);
+        let m = crate::source::meta(&f.src);
+        let s = m.map(|m| m.0).unwrap_or(0);
         sizes.push(s);
-        mtimes.push(m.and_then(|m| m.modified().ok()).map(secs).unwrap_or(0));
+        mtimes.push(m.map(|m| secs(m.1)).unwrap_or(0));
         total += s;
     }
     let reserved = check_space(&req, &sizes, &mtimes)?;
@@ -780,12 +790,12 @@ fn run(app: Emit, req: IngestRequest, sh: Arc<Shared>, sizes: Vec<u64>, total: u
                 sh.files_done.fetch_add(1, Relaxed);
                 let f = &req.files[index];
                 if status != "failed" && f.record {
-                    if let Ok(md) = std::fs::metadata(&f.src) {
-                        let mt = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
+                    if let Some((size, modified)) = crate::source::meta(&f.src) {
+                        let mt = modified.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
                         let name = Path::new(&f.src).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                         hist.lock().push(history::Row {
                             name,
-                            size: md.len(),
+                            size,
                             mtime: mt,
                             hash: hash.clone(),
                             destinations: req.destinations.join(" | "),
@@ -869,11 +879,7 @@ fn run(app: Emit, req: IngestRequest, sh: Arc<Shared>, sizes: Vec<u64>, total: u
                 continue;
             }
             sh.current.lock().push(name.clone());
-            let smd = std::fs::metadata(src);
-            let (ssize, smtime) = match &smd {
-                Ok(m) => (m.len(), m.modified().unwrap_or(std::time::UNIX_EPOCH)),
-                Err(_) => (sizes[i], std::time::UNIX_EPOCH),
-            };
+            let (ssize, smtime) = crate::source::meta(&f.src).unwrap_or((sizes[i], std::time::UNIX_EPOCH));
 
             // Resolve each destination: skip identical existing files, avoid clobbering others.
             let mut active: Vec<(usize, PathBuf, PathBuf)> = Vec::new();
@@ -887,7 +893,7 @@ fn run(app: Emit, req: IngestRequest, sh: Arc<Shared>, sizes: Vec<u64>, total: u
                         let proven = if req.check_existing {
                             let src_hash = states[i].hash.lock().clone();
                             let src_hash = if src_hash.is_empty() {
-                                let h = crate::hashing::hash_file(src, &req.hash, |_| !sh.cancel.load(Relaxed)).unwrap_or_default();
+                                let h = open_source(src).and_then(|(r, _)| crate::hashing::hash_reader(r, &req.hash, |_| !sh.cancel.load(Relaxed))).unwrap_or_default();
                                 *states[i].hash.lock() = h.clone();
                                 h
                             } else {
@@ -972,7 +978,7 @@ fn run(app: Emit, req: IngestRequest, sh: Arc<Shared>, sizes: Vec<u64>, total: u
                         if failed.is_empty() {
                             break;
                         }
-                        if attempt >= RETRIES || sh.cancel.load(Relaxed) {
+                        if attempt >= RETRIES || sh.cancel.load(Relaxed) || crate::source::gone(&f.src) {
                             for (_, _, _, e) in failed {
                                 fin(i, Err(e));
                             }
@@ -986,7 +992,7 @@ fn run(app: Emit, req: IngestRequest, sh: Arc<Shared>, sizes: Vec<u64>, total: u
                     Err(e) => {
                         let undo = sh.copied.load(Relaxed).saturating_sub(copied_before);
                         sh.copied.fetch_sub(undo, Relaxed);
-                        if attempt >= RETRIES || sh.cancel.load(Relaxed) || e == "cancelled" {
+                        if attempt >= RETRIES || sh.cancel.load(Relaxed) || e == "cancelled" || crate::source::gone(&f.src) {
                             for _ in &remaining {
                                 fin(i, Err(e.clone()));
                             }

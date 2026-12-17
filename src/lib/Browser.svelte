@@ -5,7 +5,7 @@
   import { open } from "@tauri-apps/plugin-dialog";
   import { thumbUrl, type FileEntry } from "./api";
   import { bytes, dateTime, shortDateTime } from "./format";
-  import { cameraRatings, cardSafety, counts, ratings, currentScan, currentVolume, flag, goBack, goForward, goUp, isRecursive, matchesFilter, openFolder as showFolder, openSource, rate, ratingOf, rescan, selectedFiles, selectionFolders, selection, setTreatAsCard, settings, sourceName, startIngest, ui, visibleFiles, type Filter } from "./store.svelte";
+  import { cameraRatings, cardSafety, counts, safeLabel, ratings, currentScan, currentVolume, flag, goBack, goForward, goUp, isRecursive, matchesFilter, openFolder as showFolder, openSource, rate, ratingOf, rescan, selectedFiles, selectionFolders, selection, setTreatAsCard, settings, sourceName, startIngest, ui, visibleFiles, type Filter } from "./store.svelte";
 
   const files = $derived(visibleFiles());
   const scan = $derived(currentScan());
@@ -339,7 +339,7 @@
         {#if vol?.hint}<span class="hint">{vol.hint}</span>{/if}
         {#if safety && safety.files}
           {#if safety.ready}
-            <span class="safe ok" title="Every photo, video and audio file on this card has {safety.needed} or more checksum-verified copies that are still in place (or on a drive that isn't connected)."><Icon name="check" size={11} stroke={2.6} /> Safe to format</span>
+            <span class="safe ok" title="Every photo, video and audio file here has {safety.needed} or more checksum-verified copies that are still in place (or on a drive that isn't connected)."><Icon name="check" size={11} stroke={2.6} /> {safeLabel(vol)}</span>
           {:else}
             <span class="safe warn" title="Needs {safety.needed} verified {safety.needed === 1 ? 'copy' : 'copies'} of every media file (Settings › Cards & automation). {safety.fresh} not ingested yet.">{safety.short} of {safety.files} not backed up</span>
           {/if}

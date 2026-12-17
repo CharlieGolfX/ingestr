@@ -103,10 +103,18 @@ pub fn get() -> &'static Thumbs {
 const HELPER_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
 
 fn cache_key(path: &str) -> Option<String> {
-    let md = std::fs::metadata(path).ok()?;
-    let mt = md.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
-    Some(format!("{:016x}", xxh3_64(format!("{path}|{}|{mt}|v2", md.len()).as_bytes())))
+    let (size, modified) = crate::source::meta(path)?;
+    let mt = modified.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    // device paths name the device, which changes per connection: key them by name instead
+    let who = match crate::devices::split(path) {
+        Some((_, rel)) => format!("device:{rel}"),
+        None => path.to_string(),
+    };
+    Some(format!("{:016x}", xxh3_64(format!("{who}|{size}|{mt}|v2").as_bytes())))
 }
+
+/// Photos up to this size are fetched whole from a device that can't make a thumbnail itself.
+const DEVICE_FETCH_LIMIT: u64 = 80 * 1024 * 1024;
 
 fn cached_or_make(path: &str, mem: &Mutex<MemCache>, dir: &Path) -> Option<Arc<Vec<u8>>> {
     let key = cache_key(path)?;
@@ -162,12 +170,38 @@ impl Thumbs {
 // ------------------------------------------------------------------ generation
 
 fn make_thumb(path: &str) -> Option<Vec<u8>> {
+    if crate::source::is_device(path) {
+        return device_thumb(path);
+    }
     let name = Path::new(path).file_name()?.to_string_lossy().to_string();
     let ext = media::ext_of(&name);
     match media::classify(&ext) {
         Kind::Raw | Kind::Photo => photo_thumb(path, &ext).or_else(|| os_thumb(path)),
         Kind::Video => video_thumb(path, &ext).or_else(|| os_thumb(path)),
         Kind::Audio => audio_thumb(path, &ext),
+        _ => None,
+    }
+}
+
+/// Thumbnail of a file on a phone/camera: the one the device makes (quick, and the only way
+/// for video), else for photos made here from a local copy.
+fn device_thumb(path: &str) -> Option<Vec<u8>> {
+    if let Some(b) = crate::devices::thumbnail(path) {
+        // normalise size and orientation like other thumbnails when it decodes
+        if let Some(img) = image::load_from_memory(&b).ok().map(|i| i.to_rgb8()) {
+            if let Some(out) = encode(img, 1) {
+                return Some(out);
+            }
+        }
+        return Some(b);
+    }
+    let ext = media::ext_of(&crate::source::file_name(path));
+    let (size, _) = crate::source::meta(path)?;
+    match media::classify(&ext) {
+        Kind::Raw | Kind::Photo if size <= DEVICE_FETCH_LIMIT => {
+            let local = crate::devices::local_copy(path).ok()?;
+            make_thumb(&local.to_string_lossy())
+        }
         _ => None,
     }
 }

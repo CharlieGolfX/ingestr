@@ -1,5 +1,6 @@
 pub mod avmeta;
 pub mod cache;
+pub mod devices;
 pub mod hashing;
 pub mod history;
 pub mod ingest;
@@ -12,6 +13,7 @@ pub mod preview;
 pub mod ratings;
 pub mod raw;
 pub mod scan;
+pub mod source;
 pub mod tools;
 mod updates;
 pub mod volumes;
@@ -50,9 +52,26 @@ async fn scan_path(path: String, rel: Option<String>, recursive: bool) -> Result
     blocking(move || scan::scan(&path, rel.as_deref().unwrap_or(""), recursive)).await?
 }
 
+/// Largest file on a phone/camera that is copied over just to show its details.
+const DEVICE_DETAIL_LIMIT: u64 = 400 * 1024 * 1024;
+
+/// A real file for `path`: the path itself, or for a file on a device a local copy (kept in the
+/// preview cache). None when it is on a device and bigger than `max`.
+fn local_file(path: &str, max: u64) -> Result<Option<String>, String> {
+    if !source::is_device(path) {
+        return Ok(Some(path.to_string()));
+    }
+    let (size, _) = source::meta(path).ok_or("The file is no longer on the device.")?;
+    if size > max {
+        return Ok(None);
+    }
+    devices::local_copy(path).map(|p| Some(p.to_string_lossy().to_string()))
+}
+
 #[tauri::command]
 async fn photo_meta(path: String) -> Result<raw::PhotoMeta, String> {
     blocking(move || {
+        let Some(path) = local_file(&path, DEVICE_DETAIL_LIMIT)? else { return Ok(raw::PhotoMeta::default()) };
         let ext = media::ext_of(&path);
         let f = File::open(&path).map_err(|e| e.to_string())?;
         let ex = raw::extract(&f, &ext);
@@ -73,6 +92,7 @@ async fn photo_meta(path: String) -> Result<raw::PhotoMeta, String> {
 #[tauri::command]
 async fn av_meta(path: String) -> Result<avmeta::AvMeta, String> {
     blocking(move || {
+        let Some(path) = local_file(&path, DEVICE_DETAIL_LIMIT)? else { return Ok(avmeta::AvMeta::default()) };
         let ext = media::ext_of(&path);
         let f = File::open(&path).map_err(|e| e.to_string())?;
         if matches!(ext.as_str(), "wav" | "bwf" | "rf64") {
@@ -101,6 +121,8 @@ async fn av_meta(path: String) -> Result<avmeta::AvMeta, String> {
 #[tauri::command]
 async fn audio_peaks(path: String, buckets: usize) -> Result<Vec<f32>, String> {
     blocking(move || {
+        // long recordings on a device get their waveform after ingest
+        let Some(path) = local_file(&path, DEVICE_DETAIL_LIMIT).ok().flatten() else { return Vec::new() };
         let ext = media::ext_of(&path);
         if matches!(ext.as_str(), "wav" | "bwf" | "rf64") {
             if let Ok(f) = File::open(&path) {
@@ -126,6 +148,8 @@ struct VideoSource {
 /// Returns a path the webview can play: the original when possible, a cached proxy otherwise.
 #[tauri::command]
 async fn video_source(path: String, force_proxy: bool) -> Result<VideoSource, String> {
+    // a clip on a phone/camera is played from a local copy (fetched once, then cached)
+    let path = if source::is_device(&path) { blocking(move || devices::local_copy(&path)).await??.to_string_lossy().to_string() } else { path };
     let ext = media::ext_of(&path);
     if !force_proxy && media::video_direct_playable(&ext) {
         return Ok(VideoSource { path, proxy: false });
@@ -145,7 +169,12 @@ fn clear_prefetch() {
 }
 
 #[tauri::command]
-fn start_ingest(app: tauri::AppHandle, req: ingest::IngestRequest) -> Result<(), String> {
+async fn start_ingest(app: tauri::AppHandle, req: ingest::IngestRequest) -> Result<(), String> {
+    // off the async threads: sizes come from the source, which may be a slow device
+    blocking(move || launch_ingest(app, req)).await?
+}
+
+fn launch_ingest(app: tauri::AppHandle, req: ingest::IngestRequest) -> Result<(), String> {
     let emit: ingest::Emit = std::sync::Arc::new(move |name: &str, v: serde_json::Value| {
         let _ = app.emit(name, v);
     });
@@ -161,15 +190,19 @@ async fn pending_jobs() -> Result<Vec<ingest::IngestRequest>, String> {
 /// Re-run an interrupted ingest. Files that are already verified at the destination are
 /// skipped, so only what was missing gets copied.
 #[tauri::command]
-fn resume_job(app: tauri::AppHandle, job_id: String) -> Result<ingest::IngestRequest, String> {
+async fn resume_job(app: tauri::AppHandle, job_id: String) -> Result<ingest::IngestRequest, String> {
+    blocking(move || resume(app, job_id)).await?
+}
+
+fn resume(app: tauri::AppHandle, job_id: String) -> Result<ingest::IngestRequest, String> {
     let mut req = journal::load(&job_id).ok_or("This interrupted ingest can no longer be found")?;
-    if let Some(missing) = req.files.iter().find(|f| !Path::new(&f.src).exists()) {
+    if let Some(missing) = req.files.iter().find(|f| source::meta(&f.src).is_none()) {
         let src = if req.source_root.is_empty() { missing.src.clone() } else { req.source_root.clone() };
         return Err(format!("Can't resume yet: {src} is not available. Insert the card or connect the drive, then try again."));
     }
     req.skip_existing = true;
     let out = req.clone();
-    start_ingest(app, req)?;
+    launch_ingest(app, req)?;
     Ok(out)
 }
 
@@ -300,6 +333,9 @@ async fn path_info(path: String) -> Result<PathInfo, String> {
 #[tauri::command]
 fn reveal(path: String) -> Result<(), String> {
     use std::process::Command;
+    if source::is_device(&path) {
+        return Err("Files on a connected phone or camera can't be shown in the file manager. Ingest them first.".into());
+    }
     let r = if cfg!(target_os = "macos") {
         Command::new("/usr/bin/open").args(["-R", &path]).status()
     } else if cfg!(windows) {
@@ -411,6 +447,7 @@ pub fn run() {
         .register_asynchronous_uri_scheme_protocol("preview", |_ctx, request, responder| {
             let path = uri_path(request.uri());
             std::thread::spawn(move || {
+                let path = local_file(&path, u64::MAX).ok().flatten().unwrap_or(path);
                 responder.respond(match preview::large_preview(&path) {
                     Some((b, mime)) => image_response(b, mime),
                     None => not_found(),
@@ -421,6 +458,14 @@ pub fn run() {
             let cache = app.path().app_cache_dir().unwrap_or_else(|_| std::env::temp_dir().join("ingestr"));
             let data = app.path().app_data_dir().unwrap_or_else(|_| std::env::temp_dir().join("ingestr"));
             preview::init(cache.clone());
+            devices::init(cache.clone());
+            #[cfg(target_os = "macos")]
+            {
+                let h = app.handle().clone();
+                devices::mac::start(std::sync::Arc::new(move |f: Box<dyn FnOnce() + Send>| {
+                    let _ = h.run_on_main_thread(f);
+                }));
+            }
             cache::init(cache);
             journal::init(data.join("jobs"));
             history::init(data);

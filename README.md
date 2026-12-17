@@ -90,6 +90,25 @@ How:
 - Automation: open cards on insert, pre-select new files, **auto-ingest** on insert,
   eject after success, plus a system notification when done.
 
+## Phones and cameras over USB (MTP / PTP)
+
+Devices that don't mount as a drive (Android phones in *File transfer* or *PTP* mode,
+iPhones and iPads, cameras set to MTP/PTP USB mode) show up under *Cards & devices* like a
+card: thumbnails, previews, ratings, *Select new*, *Safe to clear* (every file has enough
+verified copies) and verified ingest all work the same way.
+
+- macOS: through ImageCaptureCore, the framework Image Capture and Photos use. Unlock the
+  phone and tap *Trust*/*Allow* when asked. If Photos or Image Capture opens the device
+  first, quit it. iPhones give their original files (HEIC, ProRAW, Live Photo videos).
+- Linux: GNOME/KDE mount these devices as folders (gvfs); they are listed the same way.
+- Windows: not yet (devices that appear as a drive letter work as before).
+- Files are read in large chunks straight into the destinations and checksummed on the way;
+  the copies are verified against that checksum. Thumbnails come from the device itself;
+  opening the large preview or playing a clip fetches a local copy into the preview cache.
+- *Disconnect* lets go of the device so another app can use it; unplug it afterwards.
+- To try it without a phone: `INGESTR_FAKE_DEVICE="Test phone=/path/to/folder"` makes a
+  folder appear as a connected device.
+
 ## Network storage
 
 Any mounted share works as a destination (SMB, NFS, AFP, SSHFS, rclone mounts, Windows
@@ -146,7 +165,7 @@ cargo run --release --example ingestr-tool -- ingest /Volumes/CARD /Volumes/NAS/
 
 ```bash
 npm test             # naming templates and date/size formatting (Vitest)
-npm run test:rust    # engine: card scans, copy + verify, reports, journal, history, ratings
+npm run test:rust    # engine: card scans, copy + verify, reports, journal, history, ratings, devices
 ```
 
 The engine tests build fake card layouts (Sony XAVC, Canon RAW+JPEG) in a temp folder and
@@ -166,6 +185,8 @@ run real ingests into temp destinations.
 - `src-tauri/src/hashing.rs`: checksums and C4 IDs
 - `src-tauri/src/journal.rs`: job journal for resuming interrupted ingests, partial-file cleanup
 - `src-tauri/src/history.rs`: which files were ingested before (with content fingerprints), every copy and where it is
+- `src-tauri/src/devices/`: phones and cameras over USB (MTP/PTP); `mac.rs` is the ImageCaptureCore backend
+- `src-tauri/src/source.rs`: reading sources whether they are files or on a device
 - `src-tauri/src/ratings.rs`: in-camera ratings (XMP, EXIF/TIFF, CR3) and merging ratings into XMP sidecars
 - `src-tauri/src/menu.rs`: native menus and the quit-while-ingesting prompt
 - `src/lib/*.svelte`: UI; `store.svelte.ts` holds state, events and automation; `template.ts` handles destination naming

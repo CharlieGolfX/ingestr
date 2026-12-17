@@ -61,13 +61,49 @@ pub fn scan(root: &str, rel: &str, recursive: bool) -> Result<ScanResult, String
     if rel.split('/').any(|c| c == "..") {
         return Err(format!("invalid folder {rel}"));
     }
+    let hist = history::get();
+    let mut all: Vec<FileEntry> = Vec::new();
+    let mut subdirs: Vec<Folder> = Vec::new();
+
+    // A phone or camera connected over USB: listed whole, like a card.
+    if crate::devices::is_device_path(root) {
+        let (id, _) = crate::devices::split(root).ok_or("invalid device")?;
+        let root = crate::devices::root_of(id);
+        for f in crate::devices::files(id)?.iter() {
+            if !rel.is_empty() && !f.rel.starts_with(&format!("{rel}/")) {
+                continue;
+            }
+            let name = f.rel.rsplit('/').next().unwrap_or("").to_string();
+            if name.starts_with('.') || f.rel.split('/').any(|c| media::is_junk(c) || c.starts_with('.')) {
+                continue;
+            }
+            let path = format!("{root}/{}", f.rel);
+            let parent = parent_rel(&f.rel);
+            let ext = media::ext_of(&name);
+            let kind = kind_for(&ext, parent.rsplit('/').next().unwrap_or(""));
+            let known = hist.lookup(Path::new(&path), &name, f.size, f.mtime / 1000);
+            all.push(FileEntry {
+                ingested: known.is_some(),
+                copies: known.map(|c| history::safe_copies(&c, f.size)).unwrap_or(0),
+                path,
+                rel: f.rel.clone(),
+                name,
+                ext,
+                size: f.size,
+                mtime: f.mtime,
+                kind,
+                sidecars: vec![],
+                sidecar_bytes: 0,
+                pair: None,
+            });
+        }
+        return Ok(finish(root, rel.to_string(), true, all, subdirs, t0));
+    }
+
     let dir = if rel.is_empty() { rootp.to_path_buf() } else { rootp.join(rel) };
     if !dir.is_dir() {
         return Err(format!("{} is not a folder", dir.display()));
     }
-    let hist = history::get();
-    let mut all: Vec<FileEntry> = Vec::new();
-    let mut subdirs: Vec<Folder> = Vec::new();
 
     let walker = walkdir::WalkDir::new(&dir).follow_links(false).max_depth(if recursive { 16 } else { 1 });
     let mut it = walker.into_iter();
@@ -90,16 +126,8 @@ pub fn scan(root: &str, rel: &str, recursive: bool) -> Result<ScanResult, String
         }
         let Ok(md) = e.metadata() else { continue };
         let ext = media::ext_of(&name);
-        let mut kind = media::classify(&ext);
-        // Clip thumbnails the camera keeps for its own playback (Sony XAVC/XDCAM "THMBNL",
-        // some models "THMNL") travel with their clip instead of showing up as photos.
-        let in_thumb_dir = e.path().parent().and_then(|p| p.file_name()).map(|n| {
-            let n = n.to_string_lossy();
-            n.eq_ignore_ascii_case("THMBNL") || n.eq_ignore_ascii_case("THMNL")
-        });
-        if kind == Kind::Photo && in_thumb_dir.unwrap_or(false) {
-            kind = Kind::Sidecar;
-        }
+        let parent = e.path().parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let kind = kind_for(&ext, &parent);
         let mtime = md.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64).unwrap_or(0);
         let rel = e.path().strip_prefix(rootp).unwrap_or(e.path()).to_string_lossy().replace('\\', "/");
         let known = hist.lookup(e.path(), &name, md.len(), mtime / 1000);
@@ -121,6 +149,22 @@ pub fn scan(root: &str, rel: &str, recursive: bool) -> Result<ScanResult, String
         });
     }
 
+    Ok(finish(root.to_string(), rel.to_string(), recursive, all, subdirs, t0))
+}
+
+/// Media kind of a file, given the name of the folder it's in.
+fn kind_for(ext: &str, parent: &str) -> Kind {
+    let kind = media::classify(ext);
+    // Clip thumbnails the camera keeps for its own playback (Sony XAVC/XDCAM "THMBNL",
+    // some models "THMNL") travel with their clip instead of showing up as photos.
+    if kind == Kind::Photo && (parent.eq_ignore_ascii_case("THMBNL") || parent.eq_ignore_ascii_case("THMNL")) {
+        return Kind::Sidecar;
+    }
+    kind
+}
+
+/// Sidecars, RAW+JPEG pairs, sorting and the folder tree.
+fn finish(root: String, rel: String, recursive: bool, mut all: Vec<FileEntry>, mut subdirs: Vec<Folder>, t0: std::time::Instant) -> ScanResult {
     // Attach sidecars to primaries: same dir + same stem, or Sony "C0001M01.XML" style.
     let mut by_key: HashMap<(String, String), usize> = HashMap::new();
     for (i, f) in all.iter().enumerate() {
@@ -194,7 +238,7 @@ pub fn scan(root: &str, rel: &str, recursive: bool) -> Result<ScanResult, String
 
     if !recursive {
         subdirs.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
-        return Ok(ScanResult { root: root.to_string(), rel: rel.to_string(), recursive, files, folders: subdirs, millis: t0.elapsed().as_millis() as u64 });
+        return ScanResult { root, rel, recursive, files, folders: subdirs, millis: t0.elapsed().as_millis() as u64 };
     }
 
     // Folder tree with media counts
@@ -229,7 +273,7 @@ pub fn scan(root: &str, rel: &str, recursive: bool) -> Result<ScanResult, String
         .collect();
     folders.sort_by(|a, b| a.rel.to_ascii_lowercase().cmp(&b.rel.to_ascii_lowercase()));
 
-    Ok(ScanResult { root: root.to_string(), rel: rel.to_string(), recursive, files, folders, millis: t0.elapsed().as_millis() as u64 })
+    ScanResult { root, rel, recursive, files, folders, millis: t0.elapsed().as_millis() as u64 }
 }
 
 fn parent_rel(rel: &str) -> String {

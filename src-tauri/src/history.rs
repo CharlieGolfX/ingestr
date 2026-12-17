@@ -20,8 +20,7 @@
 use parking_lot::Mutex;
 use serde::Serialize;
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -151,35 +150,21 @@ pub fn safe_copies(copies: &[StoredCopy], size: u64) -> u32 {
 
 /// Content fingerprint: xxh3 over the first and last 64 KiB plus the size.
 pub fn fingerprint(path: &Path) -> Option<String> {
-    let mut f = File::open(path).ok()?;
-    let size = f.metadata().ok()?.len();
-    let mut h = xxhash_rust::xxh3::Xxh3::new();
-    h.update(&size.to_le_bytes());
-    let mut buf = vec![0u8; FP_CHUNK as usize];
-    let n = read_up_to(&mut f, &mut buf)?;
-    h.update(&buf[..n]);
-    if size > FP_CHUNK * 2 {
-        f.seek(SeekFrom::Start(size - FP_CHUNK)).ok()?;
-        let n = read_up_to(&mut f, &mut buf)?;
-        h.update(&buf[..n]);
-    } else if size > FP_CHUNK {
-        let n = read_up_to(&mut f, &mut buf)?;
-        h.update(&buf[..n]);
-    }
-    Some(format!("{:016x}", h.digest()))
+    fingerprint_of(&path.to_string_lossy())
 }
 
-fn read_up_to(f: &mut File, buf: &mut [u8]) -> Option<usize> {
-    let mut n = 0;
-    while n < buf.len() {
-        match f.read(&mut buf[n..]) {
-            Ok(0) => break,
-            Ok(k) => n += k,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => return None,
-        }
+/// Fingerprint of a source file on a card, drive or connected device.
+pub fn fingerprint_of(path: &str) -> Option<String> {
+    let (size, _) = crate::source::meta(path)?;
+    let mut h = xxhash_rust::xxh3::Xxh3::new();
+    h.update(&size.to_le_bytes());
+    if size <= FP_CHUNK * 2 {
+        h.update(&crate::source::read_at(path, 0, size as usize)?);
+    } else {
+        h.update(&crate::source::read_at(path, 0, FP_CHUNK as usize)?);
+        h.update(&crate::source::read_at(path, size - FP_CHUNK, FP_CHUNK as usize)?);
     }
-    Some(n)
+    Some(format!("{:016x}", h.digest()))
 }
 
 /// Same capture time, allowing FAT's 2 s precision and whole-hour time zone/DST shifts.

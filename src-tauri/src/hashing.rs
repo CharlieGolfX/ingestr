@@ -61,8 +61,12 @@ impl Hasher {
 }
 
 /// Hash a whole file; `progress` gets the byte count of each chunk read.
-pub fn hash_file(path: &Path, alg: &str, mut progress: impl FnMut(u64) -> bool) -> io::Result<String> {
-    let mut f = std::fs::File::open(path)?;
+pub fn hash_file(path: &Path, alg: &str, progress: impl FnMut(u64) -> bool) -> io::Result<String> {
+    hash_reader(std::fs::File::open(path)?, alg, progress)
+}
+
+/// Hash everything a reader gives (a file, or a file on a connected device).
+pub fn hash_reader(mut f: impl Read, alg: &str, mut progress: impl FnMut(u64) -> bool) -> io::Result<String> {
     let mut h = Hasher::new(alg);
     let mut buf = vec![0u8; 4 * 1024 * 1024];
     loop {

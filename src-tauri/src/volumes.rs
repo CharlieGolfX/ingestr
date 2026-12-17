@@ -267,6 +267,47 @@ pub fn list() -> Vec<Volume> {
         }
     }
 
+    // Linux: phones and cameras that GNOME (gvfs) mounts as folders over MTP/PTP
+    #[cfg(target_os = "linux")]
+    {
+        let gvfs = PathBuf::from(format!("/run/user/{}/gvfs", unsafe { libc::getuid() }));
+        for e in std::fs::read_dir(&gvfs).into_iter().flatten().flatten() {
+            let raw = e.file_name().to_string_lossy().to_string();
+            let Some(host) = raw.strip_prefix("mtp:host=").or_else(|| raw.strip_prefix("gphoto2:host=")) else { continue };
+            let p = e.path();
+            if !seen.insert(p.clone()) {
+                continue;
+            }
+            out.push(Volume {
+                id: p.to_string_lossy().into(),
+                name: host.replace(['_', '%'], " ").trim().to_string(),
+                mount: p.to_string_lossy().into(),
+                total: 0,
+                free: 0,
+                fs: if raw.starts_with("mtp") { "mtp".into() } else { "ptp".into() },
+                kind: "camera".into(),
+                hint: Some("Phone or camera".into()),
+                ejectable: true,
+            });
+        }
+    }
+
+    // Phones and cameras connected over USB without a drive (MTP / PTP)
+    for d in crate::devices::list() {
+        let root = crate::devices::root_of(&d.id);
+        out.push(Volume {
+            id: root.clone(),
+            name: d.name,
+            mount: root,
+            total: d.total,
+            free: d.free,
+            fs: "mtp".into(),
+            kind: "camera".into(),
+            hint: Some(d.product.unwrap_or_else(|| "Phone or camera".into())),
+            ejectable: true,
+        });
+    }
+
     out.sort_by(|a, b| rank(&a.kind).cmp(&rank(&b.kind)).then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
     out
 }
@@ -307,6 +348,9 @@ fn is_internal_mac(_m: &str) -> bool {
 
 pub fn eject(mount: &str) -> Result<(), String> {
     use std::process::Command;
+    if let Some((id, _)) = crate::devices::split(mount) {
+        return crate::devices::eject(id);
+    }
     let status = if cfg!(target_os = "macos") {
         Command::new("/usr/sbin/diskutil").args(["eject", mount]).output()
     } else if cfg!(target_os = "linux") {
