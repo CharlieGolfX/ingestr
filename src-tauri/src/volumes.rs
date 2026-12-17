@@ -17,6 +17,8 @@ pub struct Volume {
     /// e.g. "Sony XAVC", "Canon", "GoPro", "Blackmagic RAW"
     pub hint: Option<String>,
     pub ejectable: bool,
+    /// something the user should know about this source (e.g. why a phone shows few photos)
+    pub note: Option<String>,
 }
 
 const NETWORK_FS: &[&str] = &["smbfs", "nfs", "nfs4", "afpfs", "webdav", "cifs", "smb3", "smb2", "fuse.sshfs", "sshfs", "9p", "ncpfs", "fuse.rclone", "macfuse", "osxfuse"];
@@ -210,6 +212,7 @@ pub fn list() -> Vec<Volume> {
             kind: kind.into(),
             hint,
             ejectable: removable || network,
+            note: None,
         });
     }
 
@@ -237,6 +240,7 @@ pub fn list() -> Vec<Volume> {
                 kind: "network".into(),
                 hint: None,
                 ejectable: true,
+                note: None,
             });
         }
     }
@@ -263,6 +267,7 @@ pub fn list() -> Vec<Volume> {
                 kind: "network".into(),
                 hint: None,
                 ejectable: true,
+                note: None,
             });
         }
     }
@@ -288,6 +293,7 @@ pub fn list() -> Vec<Volume> {
                 kind: "camera".into(),
                 hint: Some("Phone or camera".into()),
                 ejectable: true,
+                note: None,
             });
         }
     }
@@ -305,6 +311,7 @@ pub fn list() -> Vec<Volume> {
             kind: "camera".into(),
             hint: Some(d.product.unwrap_or_else(|| "Phone or camera".into())),
             ejectable: true,
+            note: d.note,
         });
     }
 

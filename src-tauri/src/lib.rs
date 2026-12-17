@@ -465,6 +465,17 @@ pub fn run() {
                 devices::mac::start(std::sync::Arc::new(move |f: Box<dyn FnOnce() + Send>| {
                     let _ = h.run_on_main_thread(f);
                 }));
+                // diagnostics: list every device a few seconds after startup
+                if std::env::var_os("INGESTR_DEVICE_DIAG").is_some() {
+                    std::thread::spawn(|| {
+                        for _ in 0..3 {
+                            std::thread::sleep(std::time::Duration::from_secs(5));
+                            for d in devices::list() {
+                                let _ = devices::files(&d.id);
+                            }
+                        }
+                    });
+                }
             }
             cache::init(cache);
             journal::init(data.join("jobs"));

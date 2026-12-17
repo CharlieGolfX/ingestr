@@ -37,6 +37,8 @@ struct Dev {
     product: Option<String>,
     camera: Obj<ICCameraDevice>,
     session: AtomicBool,
+    /// iCloud Photos is on: only originals stored on the phone are offered over USB
+    icloud: AtomicBool,
     /// path on the device -> file object, from the last listing
     files: Mutex<HashMap<String, Obj<ICCameraFile>>>,
 }
@@ -118,6 +120,7 @@ fn added(device: &ICDevice) {
         product: product.map(|p| p.to_string()).filter(|p| !p.is_empty()),
         camera: Obj(cam.retain()),
         session: AtomicBool::new(false),
+        icloud: AtomicBool::new(false),
         files: Mutex::new(HashMap::new()),
     }));
 }
@@ -231,7 +234,17 @@ impl Backend for MacBackend {
         st.devices
             .lock()
             .iter()
-            .map(|d| Device { id: d.id.clone(), name: d.name.clone(), product: d.product.clone(), ejectable: true, total: 0, free: 0 })
+            .map(|d| Device {
+                id: d.id.clone(),
+                name: d.name.clone(),
+                product: d.product.clone(),
+                ejectable: true,
+                total: 0,
+                free: 0,
+                note: d.icloud.load(Relaxed).then(|| {
+                    "iCloud Photos is on for this device, so it only offers the photos and videos whose originals are stored on it. With “Optimize iPhone Storage” most originals stay in iCloud. To ingest everything, choose “Download and Keep Originals” on the phone (Settings › Photos › iCloud) and wait for it to download, or export from Photos on this Mac.".to_string()
+                }),
+            })
             .collect()
     }
 
@@ -243,17 +256,42 @@ impl Backend for MacBackend {
             return Err(e);
         }
         let d = dev.clone();
-        let (files, objs) = on_main(move || {
+        let (files, objs, icloud) = on_main(move || {
             let mut out = Vec::new();
             let mut objs = HashMap::new();
+            let icloud = unsafe { d.camera.0.iCloudPhotosEnabled() };
             if let Some(c) = unsafe { d.camera.0.contents() } {
                 walk(&c, "", &mut out, &mut objs);
             }
-            (out, objs)
+            (out, objs, icloud)
         })
         .ok_or("The device didn't respond.")?;
         *dev.files.lock() = objs;
+        dev.icloud.store(icloud, Relaxed);
         eprintln!("[devices] {}: {} files listed in {:.1}s", dev.name, files.len(), t0.elapsed().as_secs_f64());
+        if std::env::var_os("INGESTR_DEVICE_DIAG").is_some() {
+            let d = dev.clone();
+            let info = on_main(move || unsafe {
+                let c = &d.camera.0;
+                format!(
+                    "catalog {}%, mediaFiles {}, top-level items {}, iCloudPhotos {}, presentation {}, restricted {}",
+                    c.contentCatalogPercentCompleted(),
+                    c.mediaFiles().map(|m| m.count()).unwrap_or(0),
+                    c.contents().map(|m| m.count()).unwrap_or(0),
+                    c.iCloudPhotosEnabled(),
+                    c.mediaPresentation().0,
+                    c.isAccessRestrictedAppleDevice()
+                )
+            });
+            eprintln!("[devices] diag: {}", info.unwrap_or_default());
+            let mut per: std::collections::BTreeMap<String, usize> = Default::default();
+            for f in &files {
+                *per.entry(f.rel.rsplit_once('/').map(|x| x.0).unwrap_or("").to_string()).or_default() += 1;
+            }
+            for (k, v) in per {
+                eprintln!("[devices] diag folder {k}: {v}");
+            }
+        }
         Ok(files)
     }
 

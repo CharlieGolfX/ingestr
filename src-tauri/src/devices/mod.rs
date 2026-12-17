@@ -38,6 +38,8 @@ pub struct Device {
     /// capacity of its storage if the device tells (0 = unknown)
     pub total: u64,
     pub free: u64,
+    /// shown with the device, e.g. that iCloud keeps most originals off the phone
+    pub note: Option<String>,
 }
 
 /// A file on a device.
@@ -350,7 +352,7 @@ impl Backend for FolderDevice {
         if !self.dir.is_dir() {
             return vec![];
         }
-        vec![Device { id: self.id.clone(), name: self.name.clone(), product: Some("Test device".into()), ejectable: false, total: 0, free: 0 }]
+        vec![Device { id: self.id.clone(), name: self.name.clone(), product: Some("Test device".into()), ejectable: false, total: 0, free: 0, note: None }]
     }
     fn files(&self, id: &str) -> Result<Vec<DevFile>, String> {
         if id != self.id {

@@ -12,6 +12,8 @@ export interface Volume {
   kind: "camera" | "removable" | "network" | "internal";
   hint: string | null;
   ejectable: boolean;
+  /** something to know about this source, e.g. why a phone offers few photos */
+  note?: string | null;
 }
 
 export interface FileEntry {

@@ -404,6 +404,9 @@
     </div>
   {/if}
 
+  {#if vol?.note}
+    <div class="source-note" role="note"><Icon name="warn" size={14} /><span>{vol.note}</span></div>
+  {/if}
   <div class="viewport" bind:this={el} onscroll={() => el && (scrollTop = el.scrollTop)} onmousedown={onBgDown} role="listbox" tabindex="0" aria-multiselectable="true" aria-label="Files" aria-activedescendant={focusIndex >= 0 ? `item-${focusIndex}` : undefined}>
     {#if !ui.source}
       <div class="placeholder">
@@ -630,6 +633,23 @@
     color: var(--err);
   }
   .stars-l {
+    color: var(--accent);
+  }
+  .source-note {
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+    margin: 8px 14px 0;
+    padding: 8px 12px;
+    border-radius: 8px;
+    background: var(--accent-soft);
+    color: var(--text-2);
+    font-size: 12px;
+    line-height: 1.45;
+  }
+  .source-note :global(svg) {
+    flex: none;
+    margin-top: 1px;
     color: var(--accent);
   }
   .safe {

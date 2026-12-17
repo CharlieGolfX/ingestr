@@ -100,6 +100,10 @@ verified copies) and verified ingest all work the same way.
 - macOS: through ImageCaptureCore, the framework Image Capture and Photos use. Unlock the
   phone and tap *Trust*/*Allow* when asked. If Photos or Image Capture opens the device
   first, quit it. iPhones give their original files (HEIC, ProRAW, Live Photo videos).
+  With iCloud Photos and *Optimize iPhone Storage* on, an iPhone only offers the originals
+  stored on it over USB (often a small part of the library); Ingestr says so on the device.
+  Choose *Download and Keep Originals* on the phone to make everything available.
+- `INGESTR_DEVICE_DIAG=1` logs what a device reports (counts, folders, iCloud) to stderr.
 - Linux: GNOME/KDE mount these devices as folders (gvfs); they are listed the same way.
 - Windows: not yet (devices that appear as a drive letter work as before).
 - Files are read in large chunks straight into the destinations and checksummed on the way;
