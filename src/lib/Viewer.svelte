@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import Icon from "./Icon.svelte";
   import { api, fileUrl, previewUrl, thumbUrl, type AvMeta, type FileEntry, type PhotoMeta } from "./api";
   import { bytes, dateTime, duration, resolution } from "./format";
@@ -36,9 +37,17 @@
   const rot = $derived(file?.kind === "raw" && photo ? ({ 3: 180, 6: 90, 8: 270 } as Record<number, number>)[photo.orientation] ?? 0 : 0);
 
   let token = 0;
+  // Reset only when a different file is shown. The list is rebuilt on rescans and rating
+  // changes (new objects for the same file); that must not reset zoom or the loaded preview.
+  const path = $derived(file?.path);
   $effect(() => {
+    if (!path) return;
+    untrack(() => show(path));
+  });
+
+  function show(p: string) {
     const f = file;
-    if (!f) return;
+    if (!f || f.path !== p) return;
     const my = ++token;
     photo = null;
     av = null;
@@ -62,7 +71,7 @@
       api.avMeta(f.path).then((m) => my === token && (av = m)).catch(() => {});
       api.peaks(f.path, 900).then((p) => my === token && (peaks = p)).catch(() => {});
     }
-  });
+  }
 
   function resetZoom(animate = true) {
     if (animate && zoomed) animateNext();
