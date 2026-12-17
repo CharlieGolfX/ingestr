@@ -205,6 +205,23 @@ fn walk(items: &NSArray<ICCameraItem>, prefix: &str, out: &mut Vec<DevFile>, obj
     }
 }
 
+/// '/'-separated folder of an item on the device, from its parent folders.
+fn folder_path(item: &ICCameraItem) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut cur = unsafe { item.parentFolder() };
+    while let Some(f) = cur {
+        if parts.len() > 32 {
+            break;
+        }
+        if let Some(n) = unsafe { f.name() }.map(|n| n.to_string()).filter(|n| !n.is_empty()) {
+            parts.push(n);
+        }
+        cur = unsafe { f.parentFolder() };
+    }
+    parts.reverse();
+    parts.join("/")
+}
+
 fn add_file(file: &ICCameraFile, rel: &str, out: &mut Vec<DevFile>, objs: &mut HashMap<String, Obj<ICCameraFile>>) {
     // A Live Photo's video is listed on its own and as a sidecar of the photo: once is enough.
     if objs.contains_key(rel) {
@@ -263,6 +280,26 @@ impl Backend for MacBackend {
             if let Some(c) = unsafe { d.camera.0.contents() } {
                 walk(&c, "", &mut out, &mut objs);
             }
+            // Some cameras (e.g. Ricoh) leave the folder tree empty and only list their media
+            // as a flat list: take those too, placed in their folder from the parent chain.
+            if let Some(media) = unsafe { d.camera.0.mediaFiles() } {
+                for item in media.iter() {
+                    let any: &AnyObject = &item;
+                    let Some(file) = any.downcast_ref::<ICCameraFile>() else { continue };
+                    let Some(name) = (unsafe { item.name() }).map(|n| n.to_string()).filter(|n| !n.is_empty()) else { continue };
+                    let dir = folder_path(&item);
+                    let rel = if dir.is_empty() { name } else { format!("{dir}/{name}") };
+                    add_file(file, &rel, &mut out, &mut objs);
+                    if let Some(side) = unsafe { file.sidecarFiles() } {
+                        for sc in side.iter() {
+                            let any: &AnyObject = &sc;
+                            let (Some(sf), Some(sn)) = (any.downcast_ref::<ICCameraFile>(), unsafe { sc.name() }) else { continue };
+                            let srel = if dir.is_empty() { sn.to_string() } else { format!("{dir}/{sn}") };
+                            add_file(sf, &srel, &mut out, &mut objs);
+                        }
+                    }
+                }
+            }
             (out, objs, icloud)
         })
         .ok_or("The device didn't respond.")?;
@@ -290,6 +327,19 @@ impl Backend for MacBackend {
             }
             for (k, v) in per {
                 eprintln!("[devices] diag folder {k}: {v}");
+            }
+            for f in files.iter().take(8) {
+                eprintln!("[devices] diag file {} {} bytes, mtime {}", f.rel, f.size, f.mtime);
+            }
+            if let Some(f) = files.first() {
+                let t = Instant::now();
+                match self.read(id, &f.rel, 0, 8 * 1024 * 1024) {
+                    Ok(b) => eprintln!("[devices] diag read {}: {} bytes in {:.2}s, starts {:02x?}", f.rel, b.len(), t.elapsed().as_secs_f64(), &b[..b.len().min(4)]),
+                    Err(e) => eprintln!("[devices] diag read {} failed: {e}", f.rel),
+                }
+                let t = Instant::now();
+                let th = self.thumbnail(id, &f.rel);
+                eprintln!("[devices] diag thumbnail: {:?} bytes in {:.2}s", th.map(|b| b.len()), t.elapsed().as_secs_f64());
             }
         }
         Ok(files)

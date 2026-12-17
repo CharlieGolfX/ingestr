@@ -468,10 +468,39 @@ pub fn run() {
                 // diagnostics: list every device a few seconds after startup
                 if std::env::var_os("INGESTR_DEVICE_DIAG").is_some() {
                     std::thread::spawn(|| {
-                        for _ in 0..3 {
+                        for _ in 0..if std::env::var_os("INGESTR_DEVICE_DIAG_INGEST").is_some() { 1 } else { 3 } {
                             std::thread::sleep(std::time::Duration::from_secs(5));
                             for d in devices::list() {
-                                let _ = devices::files(&d.id);
+                                let files = devices::files(&d.id).unwrap_or_default();
+                                // debug builds: a verified test ingest of a few files into a folder
+                                #[cfg(debug_assertions)]
+                                if let Some(dest) = std::env::var_os("INGESTR_DEVICE_DIAG_INGEST") {
+                                    let req = ingest::IngestRequest {
+                                        job_id: format!("diag-{}", d.id),
+                                        label: "diag".into(),
+                                        source_root: devices::root_of(&d.id),
+                                        files: files.iter().take(3).map(|f| ingest::IngestFile { src: format!("{}/{}", devices::root_of(&d.id), f.rel), rel: f.rel.clone(), record: false }).collect(),
+                                        destinations: vec![dest.to_string_lossy().to_string()],
+                                        verify: "hash".into(),
+                                        hash: "xxh64".into(),
+                                        parallel: 2,
+                                        skip_existing: true,
+                                        check_existing: false,
+                                        mhl: true,
+                                        mhl_format: "asc".into(),
+                                        report_rel: "".into(),
+                                        xmp: vec![],
+                                    };
+                                    let emit: ingest::Emit = std::sync::Arc::new(|name: &str, v: serde_json::Value| {
+                                        if name == "ingest-done" || (name == "ingest-file" && v["status"] != "done") {
+                                            eprintln!("[devices] diag ingest {name}: {v}");
+                                        }
+                                    });
+                                    if let Err(e) = ingest::start(emit, req) {
+                                        eprintln!("[devices] diag ingest failed to start: {e}");
+                                    }
+                                }
+                                let _ = files;
                             }
                         }
                     });
