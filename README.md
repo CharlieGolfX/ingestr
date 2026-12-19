@@ -8,6 +8,33 @@ copy checksum-verified before it gets its final name.
 Built with **Tauri 2** (Rust core, native webview UI in Svelte 5). The app bundle is
 about 8 MB.
 
+![Ingestr with a card open: new files selected, destinations and folders on the right](docs/browse.jpg)
+
+> **Alpha.** Ingestr is early software. Keep your cards until you have checked the copies.
+
+## Download
+
+**macOS 12 or later, Apple silicon and Intel:** get the `.dmg` from
+[Releases](https://github.com/CharlieGolfX/ingestr/releases), open it and drag Ingestr to
+Applications.
+
+The alpha isn't notarized by Apple, so macOS blocks it the first time. Open it once, then go to
+System Settings → Privacy & Security and click **Open Anyway**.
+
+There are no Windows or Linux downloads yet; you can [build it yourself](#develop).
+
+## Screenshots
+
+| Copying and verifying | Full-size preview |
+|---|---|
+| ![An ingest running, with copy and verify progress](docs/ingest.jpg) | ![A photo in the viewer with rating and exposure details](docs/viewer.jpg) |
+
+| How folders and dates are written |
+|---|
+| ![Settings for month, day and date folders](docs/settings.jpg) |
+
+The photos, cards and drives shown are generated examples.
+
 ## Layout
 
 | Left | Center | Right |
