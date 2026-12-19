@@ -15,8 +15,31 @@ export interface NamingContext {
   shot?: (f: FileEntry) => number | null;
 }
 
-export const FOLDER_TOKENS = ["{shoot}", "{yyyy}", "{mm}", "{dd}", "{shootdate}", "{shootdate:dd.mm.yyyy}", "{date}", "{project}", "{card}", "{camera}", "{type}"];
-export const NAME_TOKENS = ["{name}", "{camera}", "{shootdate}", "{time}", "{seq}", "{project}", "{card}"];
+export interface Token {
+  token: string;
+  label: string;
+}
+export const FOLDER_TOKENS: Token[] = [
+  { token: "{shoot}", label: "Shoot type" },
+  { token: "{yyyy}", label: "Year" },
+  { token: "{mm}", label: "Month" },
+  { token: "{dd}", label: "Day" },
+  { token: "{shootdate}", label: "Shoot date" },
+  { token: "{date}", label: "Ingest date" },
+  { token: "{project}", label: "Project" },
+  { token: "{card}", label: "Card" },
+  { token: "{camera}", label: "Camera" },
+  { token: "{type}", label: "Photos / Video" },
+];
+export const NAME_TOKENS: Token[] = [
+  { token: "{name}", label: "Original name" },
+  { token: "{shootdate}", label: "Shoot date" },
+  { token: "{time}", label: "Time" },
+  { token: "{seq}", label: "Number" },
+  { token: "{project}", label: "Project" },
+  { token: "{camera}", label: "Camera" },
+  { token: "{card}", label: "Card" },
+];
 
 /** Year / month / day folders from the date each photo was taken. */
 export const BY_DATE = "{yyyy}/{mm}/{dd}";
@@ -34,13 +57,29 @@ export function splitLevels(tpl: string): string[] {
   return out;
 }
 
-/** Switch a template to year/month/day folders, keeping fixed folder names at its start. */
-export function withDateFolders(tpl: string, shoot: boolean): string {
-  const l = splitLevels(tpl);
-  const fixed = l.findIndex((x) => !x.trim() || x.replaceAll("{shoot}", "").includes("{"));
-  const keep = fixed < 0 ? l : l.slice(0, fixed);
-  if (!keep.length && shoot) keep.push("{shoot}");
-  return [...keep, BY_DATE].join("/");
+/** Ready-made folder layouts. With a shoot type they go inside its folder. */
+export const FOLDER_LAYOUTS = [
+  { id: "ymd", label: "Year / month / day", tpl: BY_DATE, keep: false },
+  { id: "day", label: "One folder per day", tpl: "{shootdate}", keep: false },
+  { id: "project", label: "Project / card", tpl: "{date}_{project}/{card}", keep: true },
+  { id: "none", label: "No subfolders", tpl: "", keep: false },
+];
+export const NAME_LAYOUTS = [
+  { id: "keep", label: "Keep original names", tpl: "" },
+  { id: "date", label: "Shoot date + original name", tpl: "{shootdate}_{name}" },
+  { id: "project", label: "Project + number", tpl: "{project}_{seq}" },
+];
+
+export function layoutTemplate(tpl: string, shoot: boolean): string {
+  return shoot ? ["{shoot}", tpl].filter(Boolean).join("/") : tpl;
+}
+
+/** The ready-made layout a template is, or "custom". */
+export function folderLayoutOf(tpl: string, shoot: boolean): string {
+  return FOLDER_LAYOUTS.find((l) => layoutTemplate(l.tpl, shoot) === tpl)?.id ?? "custom";
+}
+export function nameLayoutOf(tpl: string): string {
+  return NAME_LAYOUTS.find((l) => l.tpl === tpl.trim())?.id ?? "custom";
 }
 
 /** Whether a template needs to know when files were shot. */

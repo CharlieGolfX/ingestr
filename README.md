@@ -82,9 +82,9 @@ How:
   Ratings given in Ingestr are remembered for the same files when a card comes back.
 - After ingest: show the folder, open it with an app of your choice, or run a command
   (with `INGESTR_*` variables); optional 1080p proxies (H.264 or ProRes Proxy) via ffmpeg.
-- **Folders by shoot date**: *Year / month / day* sorts photos into `2026/12/17`, from the date
+- **Folders by shoot date**: *Sort into → Year / month / day* sorts photos into `2026/12/17`, from the date
   in the photo itself (EXIF), not the file's date. Photos without one, and videos, use the
-  file's date. Every folder level can have any name, tokens, or both (`{mm} - Oslo`).
+  file's date. *Custom* gives every folder level any name, tokens, or both (`{mm} - Oslo`).
 - **Shoot types** (Streetphoto, Weddings…) each have their own folders inside the same
   destination: choose *Streetphoto* and photos go to `Streetphoto/2026/12/17`.
 - Photos with the same name in one folder are kept apart (`_1`); RAW+JPEG pairs stay together.

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { FileEntry } from "./api";
-import { plan, renderFolder, splitLevels, usesShootDate, withDateFolders, type NamingContext, type PlanOptions } from "./template";
+import { FOLDER_LAYOUTS, folderLayoutOf, layoutTemplate, nameLayoutOf, plan, renderFolder, splitLevels, usesShootDate, type NamingContext, type PlanOptions } from "./template";
 
 const shoot = new Date(2026, 2, 7, 9, 5).getTime(); // 7 Mar 2026 09:05 local
 
@@ -123,11 +123,15 @@ describe("folders by shoot type and date", () => {
     expect(splitLevels("A/")).toEqual(["A", ""]);
   });
 
-  it("switches to date folders without dropping fixed names", () => {
-    expect(withDateFolders("{date}_{project}/{card}", false)).toBe("{yyyy}/{mm}/{dd}");
-    expect(withDateFolders("Archive/{shoot}/{shootdate}", true)).toBe("Archive/{shoot}/{yyyy}/{mm}/{dd}");
-    expect(withDateFolders("", true)).toBe(tpl);
-    expect(withDateFolders(tpl, true)).toBe(tpl);
+  it("recognises ready-made layouts, with and without a shoot type", () => {
+    for (const shoot of [true, false]) for (const l of FOLDER_LAYOUTS) expect(folderLayoutOf(layoutTemplate(l.tpl, shoot), shoot)).toBe(l.id);
+    expect(layoutTemplate("{yyyy}/{mm}/{dd}", true)).toBe(tpl);
+    expect(layoutTemplate("", true)).toBe("{shoot}");
+    // a shoot type without its own folder, or with extra ones, is shown as custom
+    expect(folderLayoutOf("{yyyy}/{mm}/{dd}", true)).toBe("custom");
+    expect(folderLayoutOf("{shoot}/Oslo/{yyyy}", true)).toBe("custom");
+    expect(nameLayoutOf(" ")).toBe("keep");
+    expect(nameLayoutOf("{camera}_{seq}")).toBe("custom");
   });
 
   it("knows which templates need the shoot date", () => {

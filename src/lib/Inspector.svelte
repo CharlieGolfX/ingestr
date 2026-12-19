@@ -1,10 +1,11 @@
 <script lang="ts">
   import { tick } from "svelte";
   import { open } from "@tauri-apps/plugin-dialog";
+  import Help from "./Help.svelte";
   import Icon from "./Icon.svelte";
-  import { api } from "./api";
+  import { api, type FileEntry } from "./api";
   import { bytes, middleTruncate } from "./format";
-  import { FOLDER_TOKENS, NAME_TOKENS, splitLevels, withDateFolders } from "./template";
+  import { FOLDER_LAYOUTS, folderLayoutOf, FOLDER_TOKENS, layoutTemplate, nameLayoutOf, NAME_LAYOUTS, NAME_TOKENS, splitLevels } from "./template";
   import {
     addDestination,
     addShootType,
@@ -20,6 +21,7 @@
     ratingOf,
     savePreset,
     updatePreset,
+    usesToken,
     buildPlan,
     counts,
     currentScan,
@@ -39,11 +41,9 @@
   const c = $derived(counts(sel));
   const scan = $derived(currentScan());
   const dests = $derived(enabledDestinations());
-  const example = $derived.by(() => {
-    if (!sel.length) return "";
-    const p = buildPlan([sel[0]]);
-    return p.files[0]?.rel ?? "";
-  });
+  // Without a selection the result is shown for a made-up photo, so the choices still make sense.
+  const SAMPLE: FileEntry = { path: "", rel: "DCIM/100CANON/IMG_0001.JPG", name: "IMG_0001.JPG", ext: "jpg", size: 0, mtime: Date.now(), kind: "photo", ingested: false, copies: 0, sidecars: [], sidecar_bytes: 0, pair: null };
+  const example = $derived(buildPlan([sel[0] ?? SAMPLE]).files[0]?.rel.split("/") ?? []);
   // the example shows the real shoot date of the first selected photo
   $effect(() => {
     if (sel.length && needsShotDates()) ensureShotDates([sel[0]]).catch(() => {});
@@ -52,7 +52,7 @@
   // ---- shoot types and folder levels
   const shoot = $derived(currentShootType());
   const levels = $derived(splitLevels(layout().folderTemplate));
-  const tokens = $derived(FOLDER_TOKENS.filter((t) => t !== "{shoot}" || shoot));
+  const tokens = $derived(FOLDER_TOKENS.filter((t) => t.token !== "{shoot}" || shoot));
   let levelInputs = $state<(HTMLInputElement | undefined)[]>([]);
   let level = $state(-1); // last edited level; tokens go there
   let shootForm = $state<"" | "new" | "rename">("");
@@ -84,10 +84,37 @@
     setLevels(levels.map((x, k) => (k === i ? v.slice(0, pos) + ins + v.slice(pos) : x)));
     focusLevel(i, pos + ins.length);
   }
-  function byShootDate() {
+  // Ready-made choices; "Custom" opens the editor and comes back to what was there before.
+  let customFolders = $state(false);
+  let customNames = $state(false);
+  const folderMode = $derived(customFolders ? "custom" : folderLayoutOf(layout().folderTemplate, !!shoot));
+  const nameMode = $derived(customNames ? "custom" : nameLayoutOf(settings.renameTemplate));
+  const before: Record<string, string> = {};
+
+  function chooseFolders(id: string) {
     const l = layout();
-    l.folderTemplate = withDateFolders(l.folderTemplate, !!shoot);
-    l.keepStructure = false;
+    const key = shoot?.id ?? "";
+    if (folderLayoutOf(l.folderTemplate, !!shoot) === "custom") before[key] = l.folderTemplate;
+    const ready = FOLDER_LAYOUTS.find((x) => x.id === id);
+    customFolders = !ready;
+    level = -1;
+    if (ready) {
+      l.folderTemplate = layoutTemplate(ready.tpl, !!shoot);
+      l.keepStructure = ready.keep;
+    } else if (before[key]) l.folderTemplate = before[key];
+  }
+  function chooseNames(id: string) {
+    if (nameLayoutOf(settings.renameTemplate) === "custom") before.names = settings.renameTemplate;
+    const ready = NAME_LAYOUTS.find((x) => x.id === id);
+    customNames = !ready;
+    if (ready) settings.renameTemplate = ready.tpl;
+    else if (before.names) settings.renameTemplate = before.names;
+  }
+  function chooseShoot(e: Event & { currentTarget: HTMLSelectElement }) {
+    const id = e.currentTarget.value;
+    if (id === "new") return openShootForm("new");
+    settings.shootType = id || null;
+    customFolders = false;
     level = -1;
   }
   function openShootForm(how: "new" | "rename") {
@@ -102,12 +129,19 @@
       return;
     }
     if (shootForm === "rename" && shoot) shoot.name = name;
-    else addShootType(name);
+    else {
+      addShootType(name);
+      customFolders = false;
+    }
     shootForm = "";
     level = -1;
   }
   async function removeShoot() {
-    if (shoot && (await askUser(`Delete the shoot type "${shoot.name}"? Photos already ingested stay where they are.`, { ok: "Delete" }))) deleteShootType(shoot.id);
+    if (shoot && (await askUser(`Delete the shoot type "${shoot.name}"? Photos already ingested stay where they are.`, { ok: "Delete" }))) {
+      deleteShootType(shoot.id);
+      shootForm = "";
+      customFolders = false;
+    }
   }
 
   const problems = $derived.by(() => {
@@ -226,7 +260,10 @@
   <div class="scroll">
     <!-- presets -->
     <section class="presets">
-      <h3>Preset {#if modified}<small class="mod" title="Settings differ from the saved preset">modified</small>{/if}</h3>
+      <h3>
+        <span class="t">Preset <Help about="Preset">Saves everything below (destinations, folders, file names and verification) under a name, so you can switch setups in one step.</Help></span>
+        {#if modified}<small class="mod" title="Settings differ from the saved preset">modified</small>{/if}
+      </h3>
       {#if naming}
         <form class="preset-row" onsubmit={(e) => (e.preventDefault(), confirmSave())}>
           <!-- svelte-ignore a11y_autofocus -->
@@ -282,7 +319,7 @@
     <!-- destinations -->
     <section>
       <h3>
-        Destinations
+        <span class="t">Destinations <Help about="Destinations"><p>Where files are copied. With more than one switched on, each file is read once and written to all of them at the same time.</p><p><b>Connect server</b> mounts a network share (SMB, NFS, AFP), which you can then add as a destination.</p></Help></span>
         <span class="h-actions">
           <button class="btn ghost icon" title="Refresh" onclick={refreshDestInfo}><Icon name="refresh" size={13} /></button>
         </span>
@@ -327,146 +364,172 @@
           <input type="text" placeholder="smb://nas.local/footage" bind:value={serverUrl} spellcheck="false" />
           <button class="btn primary" type="submit">Connect</button>
         </form>
-        <p class="note">Mounts SMB/NFS/AFP shares with your system's keychain. Mounted shares appear under Network and can be added as destinations. Copies stream through this computer.</p>
-      {/if}
-      {#if settings.destinations.length > 1}
-        <p class="note">The source is read once and written to every enabled destination in parallel.</p>
       {/if}
     </section>
 
     <!-- organize -->
     <section>
-      <h3>Organize</h3>
+      <h3>Folders &amp; names</h3>
+
       <div class="field">
-        <span>Shoot type</span>
+        <span class="t">Shoot type <Help about="Shoot type"><p>A kind of shoot, like Streetphoto or Weddings, with its own folder inside your destination.</p><p>Pick one before you ingest and the files go into that folder. Each type remembers its own folder setup.</p></Help></span>
         {#if shootForm}
           <form class="preset-row" onsubmit={(e) => (e.preventDefault(), saveShoot())}>
             <!-- svelte-ignore a11y_autofocus -->
             <input type="text" bind:value={shootName} placeholder="e.g. Streetphoto" aria-label="Shoot type name" spellcheck="false" autofocus />
-            <button class="btn primary" type="submit" disabled={!shootName.trim()}>{shootForm === "new" ? "Add" : "Rename"}</button>
-            <button class="btn ghost" type="button" onclick={() => (shootForm = "")}>Cancel</button>
+            <button class="btn primary" type="submit" disabled={!shootName.trim()}>{shootForm === "new" ? "Add" : "Save"}</button>
+            {#if shootForm === "rename"}<button class="btn ghost icon" type="button" title="Delete this shoot type" aria-label="Delete shoot type" onclick={removeShoot}><Icon name="trash" size={13} /></button>{/if}
+            <button class="btn ghost icon" type="button" title="Cancel" aria-label="Cancel" onclick={() => (shootForm = "")}><Icon name="x" size={13} /></button>
           </form>
         {:else}
           <div class="preset-row">
-            <select value={settings.shootType ?? ""} onchange={(e) => ((settings.shootType = e.currentTarget.value || null), (level = -1))} aria-label="Shoot type">
-              <option value="">{settings.shootTypes.length ? "No shoot type" : "No shoot types yet"}</option>
+            <select value={settings.shootType ?? ""} onchange={chooseShoot} aria-label="Shoot type">
+              <option value="">None</option>
               {#each settings.shootTypes as t (t.id)}<option value={t.id}>{t.name}</option>{/each}
+              <option value="new">New shoot type…</option>
             </select>
-            {#if shoot}<button class="btn ghost" onclick={() => openShootForm("rename")}>Rename</button>{/if}
-            <button class="btn ghost icon" title="New shoot type with its own folders" aria-label="New shoot type" onclick={() => openShootForm("new")}><Icon name="plus" size={14} /></button>
-            {#if shoot}<button class="btn ghost icon" title="Delete this shoot type" aria-label="Delete shoot type" onclick={removeShoot}><Icon name="trash" size={13} /></button>{/if}
+            {#if shoot}<button class="btn ghost" title="Rename or delete this shoot type" onclick={() => openShootForm("rename")}>Edit</button>{/if}
           </div>
         {/if}
       </div>
-      <div class="field two">
-        <label>Project <input type="text" bind:value={settings.project} placeholder="e.g. Wedding_Hansen" spellcheck="false" /></label>
-        <label>Camera <input type="text" bind:value={settings.camera} placeholder="volume name" spellcheck="false" /></label>
-      </div>
+
       <div class="field">
-        <span class="folders-head">
-          {shoot ? `Folders for ${shoot.name}` : "Folders"}
-          <button class="by-date" title="Use year, month and day folders from the date each photo was taken" onclick={byShootDate}>Year / month / day</button>
-        </span>
-        {#each levels as l, i (i)}
-          <div class="level" style="padding-left:{Math.min(i, 5) * 12}px">
-            <Icon name="folder" size={13} />
-            <input
-              type="text"
-              class="mono-in"
-              bind:this={levelInputs[i]}
-              value={l}
-              oninput={(e) => setLevels(levels.map((x, k) => (k === i ? e.currentTarget.value : x)))}
-              onfocus={() => (level = i)}
-              placeholder="folder name or {'{token}'}"
-              aria-label="Folder level {i + 1}"
-              spellcheck="false"
-            />
-            <button class="btn ghost icon" title="Add a subfolder in this one" aria-label="Add a subfolder in level {i + 1}" onclick={() => addLevel(i)}><Icon name="plus" size={12} /></button>
-            <button class="btn ghost icon" title="Remove this folder level" aria-label="Remove folder level {i + 1}" disabled={levels.length === 1 && !l} onclick={() => removeLevel(i)}><Icon name="x" size={12} /></button>
+        <span class="t">Sort into <Help about="Sort into"><p>The folders made inside your destination{shoot ? `, in the ${shoot.name} folder` : ""}. Dates are when the photo was taken; videos use the file's date.</p><p><b>Project / card</b> makes one folder per ingest, named by date and project. <b>Custom</b> lets you name every folder yourself.</p></Help></span>
+        <select value={folderMode} onchange={(e) => chooseFolders(e.currentTarget.value)} aria-label="Sort into">
+          {#each FOLDER_LAYOUTS as l (l.id)}<option value={l.id}>{l.label}</option>{/each}
+          <option value="custom">Custom…</option>
+        </select>
+      </div>
+      {#if folderMode === "custom"}
+        <div class="editor">
+          <span class="t">Folder levels <Help about="Folder levels"><p>One row per folder, each inside the one above. Type any name, or click a button below to insert something that is filled in for each file.</p><p>You can mix them: <b>{"{mm}"} - Oslo</b> becomes <b>12 - Oslo</b>. For other date styles, type <b>{"{shootdate:dd.mm.yyyy}"}</b>.</p></Help></span>
+          {#each levels as l, i (i)}
+            <div class="level" style="padding-left:{Math.min(i, 5) * 10}px">
+              <Icon name="folder" size={13} />
+              <input
+                type="text"
+                class="mono-in"
+                bind:this={levelInputs[i]}
+                value={l}
+                oninput={(e) => setLevels(levels.map((x, k) => (k === i ? e.currentTarget.value : x)))}
+                onfocus={() => (level = i)}
+                placeholder="Folder name"
+                aria-label="Folder level {i + 1}"
+                spellcheck="false"
+              />
+              <button class="btn ghost icon" title="Add a folder inside this one" aria-label="Add a folder inside level {i + 1}" onclick={() => addLevel(i)}><Icon name="plus" size={12} /></button>
+              <button class="btn ghost icon" title="Remove this folder" aria-label="Remove folder level {i + 1}" disabled={levels.length === 1 && !l} onclick={() => removeLevel(i)}><Icon name="x" size={12} /></button>
+            </div>
+          {/each}
+          <div class="tokens">
+            {#each tokens as t (t.token)}<button title="Inserts {t.token}" onclick={() => insertFolderToken(t.token)}>{t.label}</button>{/each}
           </div>
-        {/each}
-      </div>
-      <div class="tokens">
-        {#each tokens as t (t)}<button onclick={() => insertFolderToken(t)}>{t}</button>{/each}
-      </div>
-      <label class="toggle">
-        <button class="switch" role="switch" aria-checked={layout().keepStructure} class:on={layout().keepStructure} onclick={() => (layout().keepStructure = !layout().keepStructure)} aria-label="Keep structure"></button>
-        <span>Keep source folder structure <small>(recommended for video: XAVC, P2, AVCHD)</small></span>
-      </label>
-      <label class="field">
-        Rename files <small class="muted">(optional)</small>
-        <input type="text" class="mono-in" bind:this={nameInput} bind:value={settings.renameTemplate} placeholder="keep original names" spellcheck="false" />
-      </label>
-      <div class="tokens">
-        {#each NAME_TOKENS as t (t)}<button onclick={() => insertNameToken(nameInput, t)}>{t}</button>{/each}
-      </div>
-      {#if example}
-        <div class="example">
-          <span class="muted">Example</span>
-          <code>{dests[0]?.label ?? "Destination"}/{example}</code>
         </div>
       {/if}
+
+      <div class="field">
+        <span class="t">File names <Help about="File names"><p>Files keep the names the camera gave them unless you choose something else here.</p><p><b>Number</b> counts up within each ingest. RAW sidecar files are renamed to match.</p></Help></span>
+        <select value={nameMode} onchange={(e) => chooseNames(e.currentTarget.value)} aria-label="File names">
+          {#each NAME_LAYOUTS as l (l.id)}<option value={l.id}>{l.label}</option>{/each}
+          <option value="custom">Custom…</option>
+        </select>
+      </div>
+      {#if nameMode === "custom"}
+        <div class="editor">
+          <input type="text" class="mono-in" bind:this={nameInput} bind:value={settings.renameTemplate} placeholder="Type a name, or insert parts below" aria-label="Custom file name" spellcheck="false" />
+          <div class="tokens">
+            {#each NAME_TOKENS as t (t.token)}<button title="Inserts {t.token}" onclick={() => insertNameToken(nameInput, t.token)}>{t.label}</button>{/each}
+          </div>
+        </div>
+      {/if}
+
+      {#if usesToken("project") || usesToken("camera")}
+        <div class="field two">
+          {#if usesToken("project")}
+            <div class="col">
+              <span class="t">Project <Help about="Project">Fills in the project part of your folders or file names, and names the ingest report.</Help></span>
+              <input type="text" bind:value={settings.project} placeholder="e.g. Wedding_Hansen" aria-label="Project" spellcheck="false" />
+            </div>
+          {/if}
+          {#if usesToken("camera")}
+            <div class="col">
+              <span class="t">Camera <Help about="Camera">Fills in the camera part of your folders or file names. Left empty, the card's name is used.</Help></span>
+              <input type="text" bind:value={settings.camera} placeholder="card name" aria-label="Camera" spellcheck="false" />
+            </div>
+          {/if}
+        </div>
+      {/if}
+
+      <div class="toggle">
+        <button class="switch" role="switch" aria-checked={layout().keepStructure} class:on={layout().keepStructure} onclick={() => (layout().keepStructure = !layout().keepStructure)} aria-label="Keep the card's folders"></button>
+        <span class="t">Keep the card's folders <Help about="Keep the card's folders"><p>Also recreates the card's own folders, such as DCIM/100CANON, inside the folders above.</p><p>Leave it off for photos. Turn it on for video cards whose clips depend on their folders (XAVC, P2, AVCHD).</p></Help></span>
+      </div>
+
+      <div class="example">
+        <span class="muted">{sel.length ? "The first selected file goes to" : "For example, a photo taken today goes to"}</span>
+        <code>{dests[0]?.label ?? "Destination"}{#each example as part}<wbr /><i>/</i>{part}{/each}</code>
+      </div>
     </section>
 
     <!-- safety -->
     <section>
-      <h3>Verification</h3>
+      <h3><span class="t">Verification <Help about="Verification"><p><b>Checksum</b> reads every copy back and compares it with the original. Safest, and recommended.</p><p><b>Size</b> only compares file sizes. <b>Off</b> doesn't check.</p></Help></span></h3>
       <div class="seg full">
         <button class:on={settings.verify === "none"} onclick={() => (settings.verify = "none")}>Off</button>
         <button class:on={settings.verify === "size"} onclick={() => (settings.verify = "size")}>Size</button>
         <button class:on={settings.verify === "hash"} onclick={() => (settings.verify = "hash")}><Icon name="shield" size={12} /> Checksum</button>
       </div>
-      {#if settings.verify === "hash"}
-        <p class="note">Every copy is flushed, re-read from the destination bypassing caches, and compared with the source checksum before it is given its final name.</p>
-      {/if}
-      <div class="field two">
-        <label>
-          Checksum
-          <select bind:value={settings.hash}>
-            <option value="xxh64">xxHash64 (fast, MHL)</option>
-            <option value="xxh3">XXH3 (fastest)</option>
-            <option value="md5">MD5 (compatible)</option>
-            <option value="sha1">SHA-1</option>
-          </select>
-        </label>
-        <label>
-          Parallel files
-          <select bind:value={settings.parallel}>
-            {#each [1, 2, 3, 4, 6, 8] as n (n)}<option value={n}>{n}{n === 2 ? " (default)" : ""}</option>{/each}
-          </select>
-        </label>
-      </div>
-      <label class="toggle">
-        <button class="switch" role="switch" aria-checked={settings.mhl} class:on={settings.mhl} onclick={() => (settings.mhl = !settings.mhl)} aria-label="MHL"></button>
-        <span>Write MHL + CSV report</span>
-      </label>
-      {#if settings.mhl}
-        <label class="field">
-          MHL format
-          <select bind:value={settings.mhlFormat}>
-            <option value="asc">ASC MHL (current standard)</option>
-            <option value="classic">Classic MHL v1.1 (older tools)</option>
-            <option value="both">Both</option>
-          </select>
-        </label>
-        {#if settings.mhlFormat === "classic" && settings.hash === "xxh3"}
-          <p class="note">Classic MHL can't hold XXH3 checksums, so only the CSV is written. Choose ASC MHL or another checksum to get an MHL.</p>
+      <details class="adv">
+        <summary>Advanced</summary>
+        <div class="toggle">
+          <button class="switch" role="switch" aria-checked={settings.skipExisting} class:on={settings.skipExisting} onclick={() => (settings.skipExisting = !settings.skipExisting)} aria-label="Skip files already there"></button>
+          <span class="t">Skip files already there <Help about="Skip files already there">Files that are already at the destination, with the same name, size and date, aren't copied again.</Help></span>
+        </div>
+        {#if settings.skipExisting}
+          <div class="toggle sub-opt">
+            <button class="switch" role="switch" aria-checked={settings.checkExisting} class:on={settings.checkExisting} onclick={() => (settings.checkExisting = !settings.checkExisting)} aria-label="Check them by checksum"></button>
+            <span class="t">Check them by checksum <Help about="Check them by checksum">Reads the files already there and compares their contents with the card. Finds and repairs damaged copies, but takes longer.</Help></span>
+          </div>
         {/if}
-      {/if}
-      <label class="toggle">
-        <button class="switch" role="switch" aria-checked={settings.skipExisting} class:on={settings.skipExisting} onclick={() => (settings.skipExisting = !settings.skipExisting)} aria-label="Skip"></button>
-        <span>Skip files already at destination</span>
-      </label>
-      {#if settings.skipExisting}
-        <label class="toggle sub-opt" title="Read files already at the destination and compare them with the card by checksum, instead of trusting name, size and date. Finds and repairs copies damaged without their size or date changing. Slower: reads every file twice.">
-          <button class="switch" role="switch" aria-checked={settings.checkExisting} class:on={settings.checkExisting} onclick={() => (settings.checkExisting = !settings.checkExisting)} aria-label="Check existing"></button>
-          <span>…but check them by checksum <span class="muted">(slower)</span></span>
-        </label>
-      {/if}
-      <label class="toggle">
-        <button class="switch" role="switch" aria-checked={settings.includeSidecars} class:on={settings.includeSidecars} onclick={() => (settings.includeSidecars = !settings.includeSidecars)} aria-label="Sidecars"></button>
-        <span>Include sidecars <small>(XMP, XML, THM, LRV…)</small></span>
-      </label>
+        <div class="toggle">
+          <button class="switch" role="switch" aria-checked={settings.includeSidecars} class:on={settings.includeSidecars} onclick={() => (settings.includeSidecars = !settings.includeSidecars)} aria-label="Include sidecar files"></button>
+          <span class="t">Include sidecar files <Help about="Include sidecar files">Also copies the small files that belong to a photo or clip: edits and ratings (XMP), clip info (XML), thumbnails (THM) and low-resolution previews (LRV).</Help></span>
+        </div>
+        <div class="toggle">
+          <button class="switch" role="switch" aria-checked={settings.mhl} class:on={settings.mhl} onclick={() => (settings.mhl = !settings.mhl)} aria-label="Write a report"></button>
+          <span class="t">Write a report (MHL + CSV) <Help about="Write a report">Saves a list of every file and its checksum next to the copies, so you or others can prove later that nothing has changed.</Help></span>
+        </div>
+        {#if settings.mhl}
+          <div class="field sub-opt">
+            <span class="t">Report format <Help about="Report format"><b>ASC MHL</b> is the current industry standard. Choose <b>Classic</b> only if an older program asks for it.</Help></span>
+            <select bind:value={settings.mhlFormat} aria-label="Report format">
+              <option value="asc">ASC MHL</option>
+              <option value="classic">Classic MHL v1.1</option>
+              <option value="both">Both</option>
+            </select>
+          </div>
+          {#if settings.mhlFormat === "classic" && settings.hash === "xxh3"}
+            <p class="note">Classic MHL can't hold XXH3 checksums, so only the CSV is written. Choose ASC MHL or another checksum to get an MHL.</p>
+          {/if}
+        {/if}
+        <div class="field two">
+          <div class="col">
+            <span class="t">Checksum type <Help about="Checksum type">How contents are compared. xxHash64 is fast and widely supported. Use MD5 or SHA-1 only if someone asks for it.</Help></span>
+            <select bind:value={settings.hash} aria-label="Checksum type">
+              <option value="xxh64">xxHash64</option>
+              <option value="xxh3">XXH3 (fastest)</option>
+              <option value="md5">MD5</option>
+              <option value="sha1">SHA-1</option>
+            </select>
+          </div>
+          <div class="col">
+            <span class="t">Files at once <Help about="Files at once">How many files are copied at the same time. 2 suits most cards. Higher can help with fast SSDs and slow down hard drives.</Help></span>
+            <select bind:value={settings.parallel} aria-label="Files at once">
+              {#each [1, 2, 3, 4, 6, 8] as n (n)}<option value={n}>{n}</option>{/each}
+            </select>
+          </div>
+        </div>
+      </details>
     </section>
   </div>
 
@@ -718,30 +781,43 @@
     flex-direction: row;
     gap: 8px;
   }
-  .field.two label {
+  .mono-in {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+  }
+  .t {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .col {
     flex: 1;
     display: flex;
     flex-direction: column;
     gap: 4px;
     min-width: 0;
   }
-  .mono-in {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 12px;
-  }
-  .folders-head {
+  .editor {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
+    flex-direction: column;
+    gap: 5px;
+    font-size: 11.5px;
+    color: var(--text-2);
+    margin: -2px 0 12px;
+    padding-left: 10px;
+    border-left: 2px solid var(--line-2);
   }
-  .by-date {
-    font-size: 11px;
-    color: var(--accent);
-    white-space: nowrap;
+  .editor .tokens {
+    margin: 2px 0 0;
   }
-  .by-date:hover {
-    text-decoration: underline;
+  .adv summary {
+    font-size: 12px;
+    color: var(--text-2);
+    padding: 8px 0 4px;
+    width: max-content;
+  }
+  .adv summary:hover {
+    color: var(--text);
   }
   .level {
     display: flex;
@@ -760,9 +836,8 @@
     margin: -2px 0 10px;
   }
   .tokens button {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 10.5px;
-    padding: 1px 6px;
+    font-size: 11px;
+    padding: 2px 7px;
     border-radius: 4px;
     background: var(--panel-3);
     color: var(--text-2);
@@ -779,11 +854,11 @@
     color: var(--text-2);
     font-size: 12.5px;
   }
+  .toggle.sub-opt {
+    margin-left: 18px;
+  }
   .toggle .switch {
     margin-top: 1px;
-  }
-  .toggle small {
-    color: var(--muted);
   }
   .example {
     display: flex;
@@ -795,10 +870,15 @@
     padding: 8px;
     border-radius: 6px;
   }
+  .example i {
+    color: var(--muted);
+    font-style: normal;
+    margin: 0 1px;
+  }
   .example code {
     font-size: 11px;
     color: var(--accent);
-    word-break: break-all;
+    overflow-wrap: anywhere;
     user-select: text;
   }
   .seg.full {

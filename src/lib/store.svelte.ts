@@ -812,6 +812,9 @@ function naming(source: string | null) {
   };
 }
 
+/** Whether folders or file names use a token; fields that only fill it are shown when they do. */
+export const usesToken = (name: string) => (layout().folderTemplate + settings.renameTemplate).includes(`{${name}}`);
+
 export const needsShotDates = () => usesShootDate(layout().folderTemplate) || usesShootDate(settings.renameTemplate);
 
 export function buildPlan(files: FileEntry[], source: string | null = ui.source, how = naming(source)) {
@@ -842,6 +845,8 @@ export async function ingestFiles(source: string, files: FileEntry[], opts: { au
   }
   // Fixed now: changing the shoot type while dates are being read must not redirect this ingest.
   const how = naming(source);
+  // a project left from another layout isn't shown, so it shouldn't name this ingest either
+  const project = usesToken("project") ? settings.project : "";
   ui.preparing++;
   try {
     if (needsShotDates()) await ensureShotDates(files);
@@ -857,13 +862,13 @@ export async function ingestFiles(source: string, files: FileEntry[], opts: { au
   const xmp = settings.writeRatingsXmp ? ratingSidecars(files, p.files) : [];
   const id = crypto.randomUUID().slice(0, 8);
   const card = cardLabel(source);
-  const label = [settings.project, card].filter(Boolean).join(" · ") || "Ingest";
+  const label = [project, card].filter(Boolean).join(" · ") || "Ingest";
   const total = files.reduce((a, f) => a + f.size + (settings.includeSidecars ? f.sidecar_bytes : 0), 0);
   const vol = ui.volumes.find((v) => v.mount === source);
   try {
     await api.startIngest({
       job_id: id,
-      label: [settings.project, card].filter(Boolean).join("_") || "ingest",
+      label: [project, card].filter(Boolean).join("_") || "ingest",
       source_root: source,
       files: p.files,
       destinations: dests,
