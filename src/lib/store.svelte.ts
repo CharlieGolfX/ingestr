@@ -633,7 +633,9 @@ async function loadCurrent(rescan = false) {
   const recursive = isRecursive(path);
   const rel = recursive ? "" : ui.folder;
   const key = scanKey(path);
-  const stillHere = () => ui.source === path && scanKey(path) === key;
+  const opened = closes.get(path);
+  const closed = () => closes.get(path) !== opened;
+  const stillHere = () => !closed() && ui.source === path && scanKey(path) === key;
   ui.scanError = "";
   if (scans[key] && !rescan) {
     prefetchThumbs(scans[key]);
@@ -642,6 +644,7 @@ async function loadCurrent(rescan = false) {
   ui.scanning = true;
   try {
     const r = await api.scan(path, rel, recursive);
+    if (closed()) return; // disconnected meanwhile
     scans[key] = r;
     adoptScan(r.files);
     // Only whole cards get "new" pre-selected; browsing a drive should not select anything.
@@ -672,12 +675,40 @@ export async function pickFolder() {
   }
 }
 
+/** How often each source was closed, so a listing that finishes after that is dropped. */
+const closes = new Map<string, number>();
+
+/** Forget a source's listings; if it is on screen, go back to the start view. */
 export function closeSource(path: string) {
+  closes.set(path, (closes.get(path) ?? 0) + 1);
   for (const k of Object.keys(scans)) if (k === path || k.startsWith(path + SEP)) delete scans[k];
   if (ui.source === path) {
     ui.source = null;
+    ui.scanning = false;
+    ui.scanError = "";
+    ui.folder = "";
+    ui.back = [];
+    ui.forward = [];
+    ui.focus = null;
+    ui.anchor = -1;
+    ui.viewer = null;
+    ui.showSelected = false;
     selection.clear();
   }
+}
+
+/** Whether `path` is the volume `mount` or a folder on it. */
+export function isOnVolume(path: string, mount: string): boolean {
+  if (path === mount) return true;
+  const root = mount.replace(/[\\/]+$/, "");
+  return !!root && path.startsWith(root) && /[\\/]/.test(path.charAt(root.length));
+}
+
+/** A card, drive or device went away: close it and every open folder on it. */
+function volumeGone(mount: string) {
+  const sources = new Set([mount, ...Object.keys(scans).map((k) => k.split(SEP)[0])]);
+  if (ui.source) sources.add(ui.source);
+  for (const src of sources) if (isOnVolume(src, mount)) closeSource(src);
 }
 
 export async function refreshDestInfo() {
@@ -1017,7 +1048,7 @@ export async function boot() {
     for (const v of vols) known.add(v.id);
     for (const id of gone) {
       known.delete(id);
-      if (scans[id]) closeSource(id);
+      volumeGone(id);
     }
     if (gone.length) refreshDestInfo();
     if (first) {
