@@ -108,7 +108,19 @@ Things to decide before bundling (this is a summary, not legal advice):
   (`h264_videotoolbox`), which LGPL builds have. On Windows/Linux the H.264 proxy uses libx264,
   which only GPL builds have; with an LGPL build choose ProRes Proxy instead.
 
-## 4. Windows and Linux builds
+## 4. Alpha releases for macOS
+
+Without a Developer ID the app is signed ad hoc, so macOS asks people to allow it once
+(System Settings → Privacy & Security → *Open Anyway*).
+
+1. Set the version (e.g. `0.1.0-alpha.1`) in `package.json`, `src-tauri/tauri.conf.json` and
+   `src-tauri/Cargo.toml`, commit and push.
+2. Build: `gh workflow run build.yml -f platforms=macos`, then download the `ingestr-macOS`
+   artifact from the run and try it.
+3. Publish it: `gh release create v0.1.0-alpha.1 --prerelease --target main Ingestr_*.dmg`.
+   Pre-release tags don't start another build.
+
+## 5. Windows and Linux builds
 
 See `.github/workflows/build.yml`: push a tag like `v0.2.0` (or run it by hand) on GitHub and
 it builds macOS, Windows and Linux bundles. Signing secrets for it go in the repository's
