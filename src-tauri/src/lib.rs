@@ -13,6 +13,7 @@ pub mod preview;
 pub mod ratings;
 pub mod raw;
 pub mod scan;
+pub mod shot;
 pub mod source;
 pub mod tools;
 mod updates;
@@ -390,6 +391,12 @@ async fn read_ratings(paths: Vec<String>) -> Result<std::collections::HashMap<St
     blocking(move || paths.into_iter().filter_map(|p| ratings::read(Path::new(&p)).filter(|r| *r != 0).map(|r| (p, r))).collect()).await
 }
 
+/// When photos were taken (EXIF), for the ones that say.
+#[tauri::command]
+async fn shot_dates(paths: Vec<String>) -> Result<std::collections::HashMap<String, String>, String> {
+    blocking(move || shot::read_all(paths)).await
+}
+
 /// "Where is this clip?": ingested files whose name contains `query`, with their copies.
 #[tauri::command]
 async fn search_history(query: String, limit: Option<usize>) -> Result<Vec<history::Hit>, String> {
@@ -550,6 +557,7 @@ pub fn run() {
             hand_off,
             search_history,
             read_ratings,
+            shot_dates,
             set_ffmpeg,
             updates::check_update,
             updates::install_update,

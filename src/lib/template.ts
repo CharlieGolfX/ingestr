@@ -9,10 +9,42 @@ export interface NamingContext {
   card: string;
   camera: string;
   now: Date;
+  /** name of the shoot type, for {shoot} */
+  shoot?: string;
+  /** when a photo was taken, if it says so (ms); the file's date is used otherwise */
+  shot?: (f: FileEntry) => number | null;
 }
 
-export const FOLDER_TOKENS = ["{date}", "{shootdate}", "{shootdate:dd.mm.yyyy}", "{project}", "{card}", "{camera}", "{type}", "{yyyy}", "{mm}", "{dd}"];
+export const FOLDER_TOKENS = ["{shoot}", "{yyyy}", "{mm}", "{dd}", "{shootdate}", "{shootdate:dd.mm.yyyy}", "{date}", "{project}", "{card}", "{camera}", "{type}"];
 export const NAME_TOKENS = ["{name}", "{camera}", "{shootdate}", "{time}", "{seq}", "{project}", "{card}"];
+
+/** Year / month / day folders from the date each photo was taken. */
+export const BY_DATE = "{yyyy}/{mm}/{dd}";
+
+/** The folder levels of a template. A slash inside a token ({shootdate:yyyy/mm}) doesn't split. */
+export function splitLevels(tpl: string): string[] {
+  const out = [""];
+  let depth = 0;
+  for (const ch of tpl) {
+    if (ch === "{") depth++;
+    else if (ch === "}") depth = Math.max(0, depth - 1);
+    if (ch === "/" && !depth) out.push("");
+    else out[out.length - 1] += ch;
+  }
+  return out;
+}
+
+/** Switch a template to year/month/day folders, keeping fixed folder names at its start. */
+export function withDateFolders(tpl: string, shoot: boolean): string {
+  const l = splitLevels(tpl);
+  const fixed = l.findIndex((x) => !x.trim() || x.replaceAll("{shoot}", "").includes("{"));
+  const keep = fixed < 0 ? l : l.slice(0, fixed);
+  if (!keep.length && shoot) keep.push("{shoot}");
+  return [...keep, BY_DATE].join("/");
+}
+
+/** Whether a template needs to know when files were shot. */
+export const usesShootDate = (tpl: string) => /\{(shootdate|yyyy|yy|mm|dd|time)(:[^{}]*)?\}/.test(tpl);
 
 const TYPE_FOLDER: Record<string, string> = {
   raw: "Photos",
@@ -55,7 +87,7 @@ export function formatDate(d: Date, pattern: string): string {
 }
 
 function fill(tpl: string, ctx: NamingContext, f: FileEntry, seq: number): string {
-  const shoot = new Date(f.mtime || ctx.now.getTime());
+  const shoot = new Date(ctx.shot?.(f) || f.mtime || ctx.now.getTime());
   const dated: Record<string, Date> = { date: ctx.now, shootdate: shoot };
   const map: Record<string, string> = {
     date: ymd(ctx.now),
@@ -66,6 +98,7 @@ function fill(tpl: string, ctx: NamingContext, f: FileEntry, seq: number): strin
     mm: String(shoot.getMonth() + 1).padStart(2, "0"),
     dd: String(shoot.getDate()).padStart(2, "0"),
     project: ctx.project.trim(),
+    shoot: (ctx.shoot ?? "").trim(),
     card: ctx.card.trim(),
     camera: (ctx.camera || ctx.card).trim(),
     type: TYPE_FOLDER[f.kind] ?? "Other",
@@ -104,11 +137,25 @@ export interface PlannedFile {
 export function plan(files: FileEntry[], ctx: NamingContext, o: PlanOptions, root: string): { files: PlannedFile[]; reportRel: string } {
   const out: PlannedFile[] = [];
   const dirs: string[] = [];
+  // Different files can end up with the same name in one folder (DCIM/100…/IMG_0001 and
+  // DCIM/101…/IMG_0001 shot the same day): the later ones get _1, _2… A RAW and its JPEG
+  // (same folder and name on the card) stay together.
+  const owners = new Map<string, string>();
+  const distinct = (base: string, name: string, owner: string): string => {
+    for (let n = 0; ; n++) {
+      const candidate = n ? `${name}_${n}` : name;
+      const key = `${base}/${candidate}`.toLowerCase();
+      const taken = owners.get(key);
+      if (taken === undefined) owners.set(key, owner);
+      if (taken === undefined || taken === owner) return candidate;
+    }
+  };
   files.forEach((f, i) => {
     const folder = renderFolder(o.folderTemplate, ctx, f);
     const sub = o.keepStructure ? dirname(f.rel) : "";
     const base = [folder, sub].filter(Boolean).join("/");
-    const newStem = o.renameTemplate.trim() ? sanitizeSegment(fill(o.renameTemplate, ctx, f, i + 1)) || stem(f.name) : stem(f.name);
+    const wanted = o.renameTemplate.trim() ? sanitizeSegment(fill(o.renameTemplate, ctx, f, i + 1)) || stem(f.name) : stem(f.name);
+    const newStem = distinct(base, wanted, `${dirname(f.rel)}/${stem(f.name)}`);
     const newName = newStem + f.name.slice(stem(f.name).length);
     out.push({ src: f.path, rel: base ? `${base}/${newName}` : newName, record: true });
     dirs.push(folder);
@@ -117,7 +164,7 @@ export function plan(files: FileEntry[], ctx: NamingContext, o: PlanOptions, roo
         const sname = s.split(/[\\/]/).pop()!;
         const srel = s.startsWith(root) ? s.slice(root.length).replace(/\\/g, "/").replace(/^\//, "") : sname;
         let rel: string;
-        if (o.renameTemplate.trim()) {
+        if (o.renameTemplate.trim() || newStem !== wanted) {
           const origStem = stem(f.name);
           const suffix = sname.toUpperCase().startsWith(origStem.toUpperCase()) ? sname.slice(origStem.length) : "_" + sname;
           rel = `${base ? base + "/" : ""}${newStem}${suffix}`;

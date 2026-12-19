@@ -2,7 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import { api, type DoneEvent, type FileEntry, type FileEvent, type IngestRequest, type Kind, type PathInfo, type Progress, type ScanResult, type Volume } from "./api";
 import { bytes, speed } from "./format";
-import { plan } from "./template";
+import { BY_DATE, plan, usesShootDate } from "./template";
 
 // ------------------------------------------------------------------ settings (persisted)
 
@@ -16,6 +16,7 @@ export interface Destination {
 /** Settings a preset stores: where and how to ingest, not what (project/camera are per shoot). */
 export const PRESET_KEYS = [
   "destinations",
+  "shootType",
   "folderTemplate",
   "keepStructure",
   "renameTemplate",
@@ -35,7 +36,18 @@ export interface Preset {
   values: Partial<Pick<Settings, PresetKey>>;
 }
 
+/** A kind of shoot (Streetphoto, Weddings…) with its own folders inside the destinations. */
+export interface ShootType {
+  id: string;
+  name: string;
+  folderTemplate: string;
+  keepStructure: boolean;
+}
+
 export interface Settings {
+  shootTypes: ShootType[];
+  /** chosen shoot type; null = the general folder settings */
+  shootType: string | null;
   destinations: Destination[];
   project: string;
   camera: string;
@@ -80,6 +92,8 @@ export interface Settings {
 }
 
 const DEFAULTS: Settings = {
+  shootTypes: [],
+  shootType: null,
   destinations: [],
   project: "",
   camera: "",
@@ -184,6 +198,8 @@ export const ui = $state({
   source: null as string | null,
   scanning: false,
   scanError: "",
+  /** ingests being prepared (reading shoot dates and ratings) */
+  preparing: 0,
   folder: "",
   filter: "media" as Filter,
   onlyNew: false,
@@ -381,6 +397,53 @@ function matchesFlag(f: FileEntry): boolean {
   }
 }
 
+// ------------------------------------------------------------------ shoot types
+
+export function currentShootType(): ShootType | null {
+  return settings.shootTypes.find((t) => t.id === settings.shootType) ?? null;
+}
+
+/** Where the folder settings in use live: the chosen shoot type, or the general settings. */
+export function layout(): { folderTemplate: string; keepStructure: boolean } {
+  return currentShootType() ?? settings;
+}
+
+/** Add a shoot type (its own folder, then year/month/day) and choose it. */
+export function addShootType(name: string): ShootType {
+  const t: ShootType = { id: crypto.randomUUID(), name: name.trim(), folderTemplate: `{shoot}/${BY_DATE}`, keepStructure: false };
+  settings.shootTypes.push(t);
+  settings.shootType = t.id;
+  return t;
+}
+
+export function deleteShootType(id: string) {
+  settings.shootTypes = settings.shootTypes.filter((t) => t.id !== id);
+  if (settings.shootType === id) settings.shootType = null;
+  for (const p of settings.presets) if (p.values.shootType === id) p.values.shootType = null;
+}
+
+// ------------------------------------------------------------------ capture dates
+
+/** Capture times by path (null: the file has none), for the version of the file they were read from. */
+const shots = new SvelteMap<string, { key: string; at: number | null }>();
+const version = (f: FileEntry) => `${f.size}|${f.mtime}`;
+
+/** When a photo was taken, once read with `ensureShotDates`; null when unknown. */
+export function shotAt(f: FileEntry): number | null {
+  const s = shots.get(f.path);
+  return s && s.key === version(f) ? s.at : null;
+}
+
+/** Read the capture dates of photos that haven't been looked at yet. */
+export async function ensureShotDates(files: FileEntry[]) {
+  const todo = files.filter((f) => (f.kind === "raw" || f.kind === "photo") && shots.get(f.path)?.key !== version(f));
+  for (let i = 0; i < todo.length; i += 200) {
+    const part = todo.slice(i, i + 200);
+    const found = await api.shotDates(part.map((f) => f.path));
+    for (const f of part) shots.set(f.path, { key: version(f), at: found[f.path] ? new Date(found[f.path]).getTime() : null });
+  }
+}
+
 // ------------------------------------------------------------------ presets
 
 function snapshot(): Preset["values"] {
@@ -406,6 +469,8 @@ export function applyPreset(id: string) {
   if (!p) return;
   const target = settings as unknown as Record<string, unknown>;
   for (const k of PRESET_KEYS) if (k in p.values) target[k] = JSON.parse(JSON.stringify(p.values[k]));
+  // saved before shoot types existed, or for one that is gone
+  if (!p.values.shootType || !currentShootType()) settings.shootType = null;
   settings.activePreset = id;
   refreshDestInfo();
 }
@@ -417,7 +482,7 @@ export function deletePreset(id: string) {
 
 /** Whether the current settings still equal what a preset stores. */
 export function presetMatches(p: Preset): boolean {
-  return PRESET_KEYS.every((k) => JSON.stringify(settings[k]) === JSON.stringify(p.values[k]));
+  return PRESET_KEYS.every((k) => JSON.stringify(settings[k]) === JSON.stringify(k === "shootType" ? (p.values[k] ?? null) : p.values[k]));
 }
 
 const SEP = "\u0000";
@@ -738,19 +803,19 @@ function cardLabel(source: string | null = ui.source): string {
   return v?.name ?? sourceName(source);
 }
 
-export function buildPlan(files: FileEntry[], source: string | null = ui.source) {
-  const root = source ?? "";
-  return plan(
-    files,
-    { project: settings.project, card: cardLabel(source), camera: settings.camera, now: new Date() },
-    {
-      folderTemplate: settings.folderTemplate,
-      keepStructure: settings.keepStructure,
-      renameTemplate: settings.renameTemplate,
-      includeSidecars: settings.includeSidecars,
-    },
-    root,
-  );
+/** The folder and file naming in use right now, as plain values. */
+function naming(source: string | null) {
+  const { folderTemplate, keepStructure } = layout();
+  return {
+    ctx: { project: settings.project, card: cardLabel(source), camera: settings.camera, now: new Date(), shoot: currentShootType()?.name ?? "", shot: shotAt },
+    opts: { folderTemplate, keepStructure, renameTemplate: settings.renameTemplate, includeSidecars: settings.includeSidecars },
+  };
+}
+
+export const needsShotDates = () => usesShootDate(layout().folderTemplate) || usesShootDate(settings.renameTemplate);
+
+export function buildPlan(files: FileEntry[], source: string | null = ui.source, how = naming(source)) {
+  return plan(files, how.ctx, how.opts, source ?? "");
 }
 
 export async function startIngest(opts: { auto?: boolean } = {}): Promise<boolean> {
@@ -775,8 +840,20 @@ export async function ingestFiles(source: string, files: FileEntry[], opts: { au
     toast("Add a destination in the right panel", "error");
     return false;
   }
-  const p = buildPlan(files, source);
-  if (settings.writeRatingsXmp) await ensureCameraRatings(files);
+  // Fixed now: changing the shoot type while dates are being read must not redirect this ingest.
+  const how = naming(source);
+  ui.preparing++;
+  try {
+    if (needsShotDates()) await ensureShotDates(files);
+    if (settings.writeRatingsXmp) await ensureCameraRatings(files);
+  } catch (e) {
+    toast(`Could not read when the photos were taken: ${e}`, "error", 9000);
+    if (opts.auto) notify("Auto-ingest did not start", String(e));
+    return false;
+  } finally {
+    ui.preparing--;
+  }
+  const p = buildPlan(files, source, how);
   const xmp = settings.writeRatingsXmp ? ratingSidecars(files, p.files) : [];
   const id = crypto.randomUUID().slice(0, 8);
   const card = cardLabel(source);

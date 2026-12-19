@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { FileEntry } from "./api";
-import { plan, renderFolder, type NamingContext, type PlanOptions } from "./template";
+import { plan, renderFolder, splitLevels, usesShootDate, withDateFolders, type NamingContext, type PlanOptions } from "./template";
 
 const shoot = new Date(2026, 2, 7, 9, 5).getTime(); // 7 Mar 2026 09:05 local
 
@@ -99,5 +99,56 @@ describe("plan", () => {
     const files = [file("a.mp4", { mtime: shoot }), file("b.mp4", { mtime: new Date(2026, 3, 1).getTime() })];
     const p = plan(files, ctx, { ...opts, folderTemplate: "{project}/{shootdate}" }, "/Volumes/CARD");
     expect(p.reportRel).toBe("Wedding_Hansen");
+  });
+});
+
+describe("folders by shoot type and date", () => {
+  const street = { ...ctx, shoot: "Streetphoto" };
+  const tpl = "{shoot}/{yyyy}/{mm}/{dd}";
+
+  it("uses the date in the photo, and the file's date when it has none", () => {
+    const taken = new Date(2025, 11, 31, 23, 59).getTime();
+    const f = file("DCIM/100RICOH/R0000001.JPG", { kind: "photo" });
+    expect(renderFolder(tpl, { ...street, shot: () => taken }, f)).toBe("Streetphoto/2025/12/31");
+    expect(renderFolder(tpl, { ...street, shot: () => null }, f)).toBe("Streetphoto/2026/03/07");
+  });
+
+  it("mixes own names and tokens at every level", () => {
+    expect(renderFolder("Photos/{yyyy} Street/{mm} - Oslo/{dd}", ctx, file("a.jpg"))).toBe("Photos/2026 Street/03 - Oslo/07");
+  });
+
+  it("splits into levels, but not inside a date pattern", () => {
+    expect(splitLevels("A/{shootdate:yyyy/mm}/{dd}")).toEqual(["A", "{shootdate:yyyy/mm}", "{dd}"]);
+    expect(splitLevels("")).toEqual([""]);
+    expect(splitLevels("A/")).toEqual(["A", ""]);
+  });
+
+  it("switches to date folders without dropping fixed names", () => {
+    expect(withDateFolders("{date}_{project}/{card}", false)).toBe("{yyyy}/{mm}/{dd}");
+    expect(withDateFolders("Archive/{shoot}/{shootdate}", true)).toBe("Archive/{shoot}/{yyyy}/{mm}/{dd}");
+    expect(withDateFolders("", true)).toBe(tpl);
+    expect(withDateFolders(tpl, true)).toBe(tpl);
+  });
+
+  it("knows which templates need the shoot date", () => {
+    expect(usesShootDate("{date}_{project}/{card}")).toBe(false);
+    expect(usesShootDate("{date:yyyy/mm}")).toBe(false);
+    for (const t of ["{dd}", "{shootdate:yyyy}", "{time}"]) expect(usesShootDate(t)).toBe(true);
+  });
+
+  it("keeps different photos with the same name apart, and RAW+JPEG pairs together", () => {
+    const files = [
+      file("DCIM/100/IMG_0001.CR3", { kind: "raw" }),
+      file("DCIM/100/IMG_0001.JPG", { kind: "photo" }),
+      file("DCIM/101/IMG_0001.CR3", { kind: "raw", sidecars: ["/Volumes/CARD/DCIM/101/IMG_0001.xmp"] }),
+      file("DCIM/101/img_0001.JPG", { kind: "photo" }),
+      file("DCIM/102/IMG_0001.JPG", { kind: "photo", mtime: new Date(2026, 2, 8).getTime() }),
+    ];
+    const p = plan(files, street, { ...opts, folderTemplate: tpl, keepStructure: false }, "/Volumes/CARD");
+    const rels = p.files.map((f) => f.rel.replace("Streetphoto/2026/03/", ""));
+    expect(rels.slice(0, 4)).toEqual(["07/IMG_0001.CR3", "07/IMG_0001.JPG", "07/IMG_0001_1.CR3", "07/IMG_0001_1.xmp"]);
+    expect(rels.at(-1)).toBe("08/IMG_0001.JPG");
+    expect(new Set(rels.map((r) => r.toLowerCase())).size).toBe(rels.length);
+    expect(p.reportRel).toBe("Streetphoto/2026/03");
   });
 });

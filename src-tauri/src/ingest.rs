@@ -1107,6 +1107,9 @@ pub fn place_verified(part: &Path, fin: &Path, mtime: std::time::SystemTime, has
         };
         if same {
             Placed::Identical
+        } else if different_shots(fin, part) {
+            // uncompressed raws all have the same size: another photo, not a damaged copy
+            Placed::Renamed(unique(fin))
         } else {
             Placed::Replaced("a damaged copy (same size, different content)")
         }
@@ -1161,6 +1164,12 @@ fn settle(st: &FileState, r: Result<Placed, String>, fin: &Path, checksummed: bo
             Ok(Some(to.to_string_lossy().to_string()))
         }
     }
+}
+
+/// Whether both files are photos that say they were taken at different times.
+fn different_shots(a: &Path, b: &Path) -> bool {
+    let shot = |p: &Path| crate::shot::read(&p.to_string_lossy());
+    matches!((shot(a), shot(b)), (Some(x), Some(y)) if x != y)
 }
 
 /// Whether the first `len` bytes of two files are the same.

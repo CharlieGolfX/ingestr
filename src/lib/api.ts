@@ -213,6 +213,8 @@ export const api = {
   setFfmpeg: (path: string | null) =>
     invoke<{ ffmpeg: string | null; ffprobe: string | null; platform: string; updates: boolean }>("set_ffmpeg", { path }),
   readRatings: (paths: string[]) => invoke<Record<string, number>>("read_ratings", { paths }),
+  /** capture times (camera clock, `YYYY-MM-DDTHH:MM:SS`) of the photos that have one */
+  shotDates: (paths: string[]) => invoke<Record<string, string>>("shot_dates", { paths }),
   searchHistory: (query: string, limit?: number) => invoke<HistoryHit[]>("search_history", { query, limit }),
   cancelIngest: (jobId: string) => invoke<void>("cancel_ingest", { jobId }),
   pauseIngest: (jobId: string, paused: boolean) => invoke<void>("pause_ingest", { jobId, paused }),

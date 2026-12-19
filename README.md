@@ -82,6 +82,12 @@ How:
   Ratings given in Ingestr are remembered for the same files when a card comes back.
 - After ingest: show the folder, open it with an app of your choice, or run a command
   (with `INGESTR_*` variables); optional 1080p proxies (H.264 or ProRes Proxy) via ffmpeg.
+- **Folders by shoot date**: *Year / month / day* sorts photos into `2026/12/17`, from the date
+  in the photo itself (EXIF), not the file's date. Photos without one, and videos, use the
+  file's date. Every folder level can have any name, tokens, or both (`{mm} - Oslo`).
+- **Shoot types** (Streetphoto, Weddings…) each have their own folders inside the same
+  destination: choose *Streetphoto* and photos go to `Streetphoto/2026/12/17`.
+- Photos with the same name in one folder are kept apart (`_1`); RAW+JPEG pairs stay together.
 - Folder tokens `{date:dd.mm.yyyy}` / `{shootdate:yyyy/mm}` take any yyyy/yy/mm/dd pattern.
 - The preview cache has a size limit (Settings → Tools & data), least recently used first.
 - Light and dark appearance (follows the system by default); keyboard focus is always visible and the file list is labelled for screen readers.
@@ -191,6 +197,7 @@ run real ingests into temp destinations.
 - `src-tauri/src/history.rs`: which files were ingested before (with content fingerprints), every copy and where it is
 - `src-tauri/src/devices/`: phones and cameras over USB (MTP/PTP); `mac.rs` is the ImageCaptureCore backend
 - `src-tauri/src/source.rs`: reading sources whether they are files or on a device
+- `src-tauri/src/shot.rs`: when a photo was taken (EXIF)
 - `src-tauri/src/ratings.rs`: in-camera ratings (XMP, EXIF/TIFF, CR3) and merging ratings into XMP sidecars
 - `src-tauri/src/menu.rs`: native menus and the quit-while-ingesting prompt
 - `src/lib/*.svelte`: UI; `store.svelte.ts` holds state, events and automation; `template.ts` handles destination naming

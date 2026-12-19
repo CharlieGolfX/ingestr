@@ -1,11 +1,18 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import { open } from "@tauri-apps/plugin-dialog";
   import Icon from "./Icon.svelte";
   import { api } from "./api";
   import { bytes, middleTruncate } from "./format";
-  import { FOLDER_TOKENS, NAME_TOKENS } from "./template";
+  import { FOLDER_TOKENS, NAME_TOKENS, splitLevels, withDateFolders } from "./template";
   import {
     addDestination,
+    addShootType,
+    currentShootType,
+    deleteShootType,
+    ensureShotDates,
+    layout,
+    needsShotDates,
     applyPreset,
     askUser,
     deletePreset,
@@ -37,6 +44,71 @@
     const p = buildPlan([sel[0]]);
     return p.files[0]?.rel ?? "";
   });
+  // the example shows the real shoot date of the first selected photo
+  $effect(() => {
+    if (sel.length && needsShotDates()) ensureShotDates([sel[0]]).catch(() => {});
+  });
+
+  // ---- shoot types and folder levels
+  const shoot = $derived(currentShootType());
+  const levels = $derived(splitLevels(layout().folderTemplate));
+  const tokens = $derived(FOLDER_TOKENS.filter((t) => t !== "{shoot}" || shoot));
+  let levelInputs = $state<(HTMLInputElement | undefined)[]>([]);
+  let level = $state(-1); // last edited level; tokens go there
+  let shootForm = $state<"" | "new" | "rename">("");
+  let shootName = $state("");
+
+  function setLevels(l: string[]) {
+    layout().folderTemplate = l.join("/");
+  }
+  function focusLevel(i: number, caret?: number) {
+    level = i;
+    tick().then(() => {
+      levelInputs[i]?.focus();
+      if (caret !== undefined) levelInputs[i]?.setSelectionRange(caret, caret);
+    });
+  }
+  function addLevel(after: number) {
+    setLevels([...levels.slice(0, after + 1), "", ...levels.slice(after + 1)]);
+    focusLevel(after + 1);
+  }
+  function removeLevel(i: number) {
+    setLevels(levels.filter((_, k) => k !== i));
+    level = -1;
+  }
+  function insertFolderToken(tok: string) {
+    const i = level >= 0 && level < levels.length ? level : levels.length - 1;
+    const v = levels[i];
+    const pos = Math.min(levelInputs[i]?.selectionStart ?? v.length, v.length);
+    const ins = pos > 0 && !/[_\-. ]$/.test(v.slice(0, pos)) ? "_" + tok : tok;
+    setLevels(levels.map((x, k) => (k === i ? v.slice(0, pos) + ins + v.slice(pos) : x)));
+    focusLevel(i, pos + ins.length);
+  }
+  function byShootDate() {
+    const l = layout();
+    l.folderTemplate = withDateFolders(l.folderTemplate, !!shoot);
+    l.keepStructure = false;
+    level = -1;
+  }
+  function openShootForm(how: "new" | "rename") {
+    shootName = how === "rename" ? (shoot?.name ?? "") : "";
+    shootForm = how;
+  }
+  function saveShoot() {
+    const name = shootName.trim();
+    if (!name) return;
+    if (settings.shootTypes.some((t) => t.name.toLowerCase() === name.toLowerCase() && !(shootForm === "rename" && t.id === shoot?.id))) {
+      toast(`There is already a shoot type called ${name}`, "error");
+      return;
+    }
+    if (shootForm === "rename" && shoot) shoot.name = name;
+    else addShootType(name);
+    shootForm = "";
+    level = -1;
+  }
+  async function removeShoot() {
+    if (shoot && (await askUser(`Delete the shoot type "${shoot.name}"? Photos already ingested stay where they are.`, { ok: "Delete" }))) deleteShootType(shoot.id);
+  }
 
   const problems = $derived.by(() => {
     const out: string[] = [];
@@ -65,7 +137,6 @@
 
   let serverUrl = $state("");
   let showServer = $state(false);
-  let folderInput = $state<HTMLInputElement | undefined>();
   let nameInput = $state<HTMLInputElement | undefined>();
 
   async function pickDest() {
@@ -83,13 +154,11 @@
     }
   }
 
-  function insertToken(input: HTMLInputElement | undefined, key: "folderTemplate" | "renameTemplate", tok: string) {
-    const v = settings[key];
+  function insertNameToken(input: HTMLInputElement | undefined, tok: string) {
+    const v = settings.renameTemplate;
     const pos = input?.selectionStart ?? v.length;
-    let ins = tok;
-    if (key === "folderTemplate" && pos > 0 && !/[\/_\- ]$/.test(v.slice(0, pos))) ins = "_" + tok;
-    if (key === "renameTemplate" && pos > 0 && !/[_\- ]$/.test(v.slice(0, pos))) ins = "_" + tok;
-    settings[key] = v.slice(0, pos) + ins + v.slice(pos);
+    const ins = pos > 0 && !/[_\- ]$/.test(v.slice(0, pos)) ? "_" + tok : tok;
+    settings.renameTemplate = v.slice(0, pos) + ins + v.slice(pos);
     queueMicrotask(() => {
       input?.focus();
       input?.setSelectionRange(pos + ins.length, pos + ins.length);
@@ -268,19 +337,60 @@
     <!-- organize -->
     <section>
       <h3>Organize</h3>
+      <div class="field">
+        <span>Shoot type</span>
+        {#if shootForm}
+          <form class="preset-row" onsubmit={(e) => (e.preventDefault(), saveShoot())}>
+            <!-- svelte-ignore a11y_autofocus -->
+            <input type="text" bind:value={shootName} placeholder="e.g. Streetphoto" aria-label="Shoot type name" spellcheck="false" autofocus />
+            <button class="btn primary" type="submit" disabled={!shootName.trim()}>{shootForm === "new" ? "Add" : "Rename"}</button>
+            <button class="btn ghost" type="button" onclick={() => (shootForm = "")}>Cancel</button>
+          </form>
+        {:else}
+          <div class="preset-row">
+            <select value={settings.shootType ?? ""} onchange={(e) => ((settings.shootType = e.currentTarget.value || null), (level = -1))} aria-label="Shoot type">
+              <option value="">{settings.shootTypes.length ? "No shoot type" : "No shoot types yet"}</option>
+              {#each settings.shootTypes as t (t.id)}<option value={t.id}>{t.name}</option>{/each}
+            </select>
+            {#if shoot}<button class="btn ghost" onclick={() => openShootForm("rename")}>Rename</button>{/if}
+            <button class="btn ghost icon" title="New shoot type with its own folders" aria-label="New shoot type" onclick={() => openShootForm("new")}><Icon name="plus" size={14} /></button>
+            {#if shoot}<button class="btn ghost icon" title="Delete this shoot type" aria-label="Delete shoot type" onclick={removeShoot}><Icon name="trash" size={13} /></button>{/if}
+          </div>
+        {/if}
+      </div>
       <div class="field two">
         <label>Project <input type="text" bind:value={settings.project} placeholder="e.g. Wedding_Hansen" spellcheck="false" /></label>
         <label>Camera <input type="text" bind:value={settings.camera} placeholder="volume name" spellcheck="false" /></label>
       </div>
-      <label class="field">
-        Folder
-        <input type="text" class="mono-in" bind:this={folderInput} bind:value={settings.folderTemplate} spellcheck="false" />
-      </label>
+      <div class="field">
+        <span class="folders-head">
+          {shoot ? `Folders for ${shoot.name}` : "Folders"}
+          <button class="by-date" title="Use year, month and day folders from the date each photo was taken" onclick={byShootDate}>Year / month / day</button>
+        </span>
+        {#each levels as l, i (i)}
+          <div class="level" style="padding-left:{Math.min(i, 5) * 12}px">
+            <Icon name="folder" size={13} />
+            <input
+              type="text"
+              class="mono-in"
+              bind:this={levelInputs[i]}
+              value={l}
+              oninput={(e) => setLevels(levels.map((x, k) => (k === i ? e.currentTarget.value : x)))}
+              onfocus={() => (level = i)}
+              placeholder="folder name or {'{token}'}"
+              aria-label="Folder level {i + 1}"
+              spellcheck="false"
+            />
+            <button class="btn ghost icon" title="Add a subfolder in this one" aria-label="Add a subfolder in level {i + 1}" onclick={() => addLevel(i)}><Icon name="plus" size={12} /></button>
+            <button class="btn ghost icon" title="Remove this folder level" aria-label="Remove folder level {i + 1}" disabled={levels.length === 1 && !l} onclick={() => removeLevel(i)}><Icon name="x" size={12} /></button>
+          </div>
+        {/each}
+      </div>
       <div class="tokens">
-        {#each FOLDER_TOKENS as t (t)}<button onclick={() => insertToken(folderInput, "folderTemplate", t)}>{t}</button>{/each}
+        {#each tokens as t (t)}<button onclick={() => insertFolderToken(t)}>{t}</button>{/each}
       </div>
       <label class="toggle">
-        <button class="switch" role="switch" aria-checked={settings.keepStructure} class:on={settings.keepStructure} onclick={() => (settings.keepStructure = !settings.keepStructure)} aria-label="Keep structure"></button>
+        <button class="switch" role="switch" aria-checked={layout().keepStructure} class:on={layout().keepStructure} onclick={() => (layout().keepStructure = !layout().keepStructure)} aria-label="Keep structure"></button>
         <span>Keep source folder structure <small>(recommended for video: XAVC, P2, AVCHD)</small></span>
       </label>
       <label class="field">
@@ -288,7 +398,7 @@
         <input type="text" class="mono-in" bind:this={nameInput} bind:value={settings.renameTemplate} placeholder="keep original names" spellcheck="false" />
       </label>
       <div class="tokens">
-        {#each NAME_TOKENS as t (t)}<button onclick={() => insertToken(nameInput, "renameTemplate", t)}>{t}</button>{/each}
+        {#each NAME_TOKENS as t (t)}<button onclick={() => insertNameToken(nameInput, t)}>{t}</button>{/each}
       </div>
       {#if example}
         <div class="example">
@@ -366,9 +476,11 @@
     {:else if spaceWarnings.length}
       <div class="problem warn" title="Files already at the destination are skipped and don't need space"><Icon name="warn" size={13} /> {spaceWarnings[0]}</div>
     {/if}
-    <button class="btn primary ingest" disabled={!canIngest} onclick={() => startIngest()}>
+    <button class="btn primary ingest" disabled={!canIngest || ui.preparing > 0} onclick={() => startIngest()}>
       <Icon name="download" size={16} stroke={2} />
-      {#if !dests.length}
+      {#if ui.preparing}
+        Preparing…
+      {:else if !dests.length}
         Add a destination
       {:else if !sel.length}
         Select files to ingest
@@ -377,7 +489,7 @@
       {/if}
     </button>
     <div class="sub">
-      {#if dests.length}to {dests.map((d) => d.label).join(" + ")}{/if}
+      {#if dests.length}to {dests.map((d) => d.label).join(" + ")}{shoot ? ` · ${shoot.name}` : ""}{/if}
       {#if running}<span> · {running} running</span>{/if}
     </div>
   </footer>
@@ -616,6 +728,30 @@
   .mono-in {
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     font-size: 12px;
+  }
+  .folders-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .by-date {
+    font-size: 11px;
+    color: var(--accent);
+    white-space: nowrap;
+  }
+  .by-date:hover {
+    text-decoration: underline;
+  }
+  .level {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--muted);
+  }
+  .level input {
+    flex: 1;
+    min-width: 0;
   }
   .tokens {
     display: flex;
