@@ -2,9 +2,43 @@
 // live example path while typing.
 
 import type { FileEntry } from "./api";
-import { hhmm, ymd } from "./format";
+import { hhmm } from "./format";
+
+/** How dates and numbers are written in folder and file names (Settings). */
+export interface NameStyle {
+  /** {mm} as a folder: 12, Dec, December or 12 December */
+  month: "mm" | "mmm" | "mmmm" | "mm mmmm";
+  /** {dd} as a folder: 19, 19 Sat, or the whole date */
+  day: "dd" | "dd ddd" | "date";
+  /** pattern of {shootdate} and {date} */
+  date: string;
+  /** language of month and weekday names */
+  language: string;
+  /** hour a new day starts in folders, so a night out isn't split at midnight */
+  dayStart: number;
+  /** digits of {seq} */
+  digits: number;
+}
+export const DEFAULT_STYLE: NameStyle = { month: "mm", day: "dd", date: "yyyy-mm-dd", language: "en", dayStart: 0, digits: 4 };
+
+export const DATE_PATTERNS = ["yyyy-mm-dd", "yyyymmdd", "yymmdd", "dd.mm.yyyy", "dd-mm-yyyy", "dd mmm yyyy"];
+export const LANGUAGES: { value: string; label: string }[] = [
+  { value: "en", label: "English" },
+  { value: "da", label: "Dansk" },
+  { value: "de", label: "Deutsch" },
+  { value: "es", label: "Español" },
+  { value: "fr", label: "Français" },
+  { value: "it", label: "Italiano" },
+  { value: "nl", label: "Nederlands" },
+  { value: "nb", label: "Norsk" },
+  { value: "pl", label: "Polski" },
+  { value: "pt", label: "Português" },
+  { value: "fi", label: "Suomi" },
+  { value: "sv", label: "Svenska" },
+];
 
 export interface NamingContext {
+  style?: NameStyle;
   project: string;
   card: string;
   camera: string;
@@ -111,31 +145,59 @@ function dirname(rel: string): string {
   return i >= 0 ? rel.slice(0, i) : "";
 }
 
-/**
- * Format a date with a pattern of yyyy, yy, mm, dd (any case) and any separators, e.g.
- * "dd.mm.yyyy" → 16.12.2026, "yyyy/mm" → 2026/12 (a slash makes a subfolder).
- */
-export function formatDate(d: Date, pattern: string): string {
-  const parts: Record<string, string> = {
-    yyyy: String(d.getFullYear()),
-    yy: String(d.getFullYear()).slice(2),
-    mm: String(d.getMonth() + 1).padStart(2, "0"),
-    dd: String(d.getDate()).padStart(2, "0"),
-  };
-  return pattern.replace(/yyyy|yy|mm|dd/gi, (m) => parts[m.toLowerCase()]);
+/** Month or weekday name, capitalised and without the dot some languages shorten with. */
+function dateWord(d: Date, what: Intl.DateTimeFormatOptions, language: string): string {
+  const w = new Intl.DateTimeFormat(language, what).format(d).replace(/\.$/, "").normalize("NFC");
+  return w.charAt(0).toLocaleUpperCase(language) + w.slice(1);
 }
 
-function fill(tpl: string, ctx: NamingContext, f: FileEntry, seq: number): string {
+/**
+ * Format a date with a pattern of yyyy, yy, mmmm (December), mmm (Dec), mm, dddd (Saturday),
+ * ddd (Sat), dd (any case) and any separators, e.g. "dd.mm.yyyy" → 16.12.2026,
+ * "yyyy/mm" → 2026/12 (a slash makes a subfolder).
+ */
+export function formatDate(d: Date, pattern: string, language = "en"): string {
+  const part = (m: string): string => {
+    switch (m.toLowerCase()) {
+      case "yyyy":
+        return String(d.getFullYear());
+      case "yy":
+        return String(d.getFullYear()).slice(2);
+      case "mmmm":
+        return dateWord(d, { month: "long" }, language);
+      case "mmm":
+        return dateWord(d, { month: "short" }, language);
+      case "mm":
+        return String(d.getMonth() + 1).padStart(2, "0");
+      case "dddd":
+        return dateWord(d, { weekday: "long" }, language);
+      case "ddd":
+        return dateWord(d, { weekday: "short" }, language);
+      default:
+        return String(d.getDate()).padStart(2, "0");
+    }
+  };
+  return pattern.replace(/yyyy|yy|mmmm|mmm|mm|dddd|ddd|dd/gi, part);
+}
+
+/** Fill in one folder level, or a file name (`folder` false: plain numbers and the real date). */
+function fill(tpl: string, ctx: NamingContext, f: FileEntry, seq: number, folder: boolean): string {
+  const style = ctx.style ?? DEFAULT_STYLE;
   const shoot = new Date(ctx.shot?.(f) || f.mtime || ctx.now.getTime());
-  const dated: Record<string, Date> = { date: ctx.now, shootdate: shoot };
+  const day = new Date(shoot);
+  if (folder && style.dayStart) day.setHours(day.getHours() - style.dayStart);
+  const write = (d: Date, pattern: string) => formatDate(d, pattern, style.language);
+  // {yyyy}-{mm}-{dd} in one name is a date: styled parts would garble it
+  const styled = folder && !(tpl.includes("{mm}") && tpl.includes("{dd}"));
+  const dated: Record<string, Date> = { date: ctx.now, shootdate: day };
   const map: Record<string, string> = {
-    date: ymd(ctx.now),
+    date: write(ctx.now, style.date),
     time: hhmm(shoot),
-    shootdate: ymd(shoot),
-    yyyy: String(shoot.getFullYear()),
-    yy: String(shoot.getFullYear()).slice(2),
-    mm: String(shoot.getMonth() + 1).padStart(2, "0"),
-    dd: String(shoot.getDate()).padStart(2, "0"),
+    shootdate: write(day, style.date),
+    yyyy: write(day, "yyyy"),
+    yy: write(day, "yy"),
+    mm: write(day, styled ? style.month : "mm"),
+    dd: write(day, !styled ? "dd" : style.day === "date" ? style.date : style.day),
     project: ctx.project.trim(),
     shoot: (ctx.shoot ?? "").trim(),
     card: ctx.card.trim(),
@@ -143,16 +205,18 @@ function fill(tpl: string, ctx: NamingContext, f: FileEntry, seq: number): strin
     type: TYPE_FOLDER[f.kind] ?? "Other",
     ext: f.ext.toUpperCase(),
     name: stem(f.name),
-    seq: String(seq).padStart(4, "0"),
+    seq: String(seq).padStart(style.digits, "0"),
   };
   return tpl.replace(/\{(\w+)(?::([^{}]+))?\}/g, (m, k: string, pattern?: string) => {
-    if (pattern !== undefined) return k in dated ? formatDate(dated[k], pattern) : m;
+    if (pattern !== undefined) return k in dated ? write(dated[k], pattern) : m;
     return k in map ? map[k] : m;
   });
 }
 
 export function renderFolder(tpl: string, ctx: NamingContext, f: FileEntry): string {
-  return fill(tpl, ctx, f, 0)
+  return splitLevels(tpl)
+    .map((l) => fill(l, ctx, f, 0, true))
+    .join("/")
     .split("/")
     .map(sanitizeSegment)
     .filter(Boolean)
@@ -193,7 +257,7 @@ export function plan(files: FileEntry[], ctx: NamingContext, o: PlanOptions, roo
     const folder = renderFolder(o.folderTemplate, ctx, f);
     const sub = o.keepStructure ? dirname(f.rel) : "";
     const base = [folder, sub].filter(Boolean).join("/");
-    const wanted = o.renameTemplate.trim() ? sanitizeSegment(fill(o.renameTemplate, ctx, f, i + 1)) || stem(f.name) : stem(f.name);
+    const wanted = o.renameTemplate.trim() ? sanitizeSegment(fill(o.renameTemplate, ctx, f, i + 1, false)) || stem(f.name) : stem(f.name);
     const newStem = distinct(base, wanted, `${dirname(f.rel)}/${stem(f.name)}`);
     const newName = newStem + f.name.slice(stem(f.name).length);
     out.push({ src: f.path, rel: base ? `${base}/${newName}` : newName, record: true });

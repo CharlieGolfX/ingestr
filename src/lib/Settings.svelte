@@ -1,14 +1,17 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
-  import { api } from "./api";
+  import { api, type FileEntry } from "./api";
   import { DATE_FORMATS, display } from "./display.svelte";
   import { bytes, dateTime } from "./format";
+  import Help from "./Help.svelte";
+  import { BY_DATE, DATE_PATTERNS, DEFAULT_STYLE, formatDate, LANGUAGES, renderFolder, type NameStyle } from "./template";
   import { askUser, forgetRatings, settings, toast, ui } from "./store.svelte";
 
-  type Tab = "general" | "cards" | "after" | "tools";
+  type Tab = "general" | "names" | "cards" | "after" | "tools";
   let tab = $state<Tab>("general");
   const TABS: { k: Tab; label: string; icon: string }[] = [
     { k: "general", label: "General", icon: "gear" },
+    { k: "names", label: "Folders & names", icon: "folder" },
     { k: "cards", label: "Cards & automation", icon: "card" },
     { k: "after", label: "After ingest", icon: "bolt" },
     { k: "tools", label: "Tools & data", icon: "shield" },
@@ -16,6 +19,18 @@
 
   // A fixed sample moment so the preview is easy to read in every format.
   const sample = new Date(2026, 11, 31, 14, 5).getTime();
+
+  // ---- folder and file names
+  const style = $derived(settings.nameStyle);
+  const written = (pattern: string) => formatDate(new Date(sample), pattern, style.language);
+  const MONTHS: NameStyle["month"][] = ["mm", "mmm", "mmmm", "mm mmmm"];
+  const DAYS: NameStyle["day"][] = ["dd", "dd ddd", "date"];
+  const namedMonth = $derived(style.month === "mmm" || style.month === "mmmm");
+  const usesWords = $derived(style.month !== "mm" || style.day === "dd ddd" || /mmm|ddd/.test(style.date));
+  const sampleFolder = $derived(
+    renderFolder(BY_DATE, { project: "", card: "", camera: "", now: new Date(sample), style: { ...style, dayStart: 0 } }, { mtime: sample, name: "IMG_0001.JPG", ext: "jpg", kind: "photo" } as FileEntry).replaceAll("/", " / "),
+  );
+  const isDefault = $derived(JSON.stringify({ ...DEFAULT_STYLE, ...style }) === JSON.stringify(DEFAULT_STYLE));
 
   function close() {
     ui.showSettings = false;
@@ -209,7 +224,7 @@
             </label>
           </div>
           <p class="example">Example: <b>{dateTime(sample)}</b></p>
-          <p class="note">Affects how dates are shown in the app. The {"{date}"} and {"{shootdate}"} tokens in folder and file names use yyyy-mm-dd so folders sort in date order; write e.g. {"{shootdate:dd.mm.yyyy}"} for another format.</p>
+          <p class="note">How dates are shown in the app. Dates in folder and file names are set under Folders & names.</p>
         </section>
         <section>
           <h3>Sizes</h3>
@@ -241,6 +256,60 @@
             <button class="switch" role="switch" aria-checked={settings.notifyOnFinish} class:on={settings.notifyOnFinish} onclick={() => (settings.notifyOnFinish = !settings.notifyOnFinish)} aria-label="Notify"></button>
             <span>Notify me when an ingest finishes or fails</span>
           </label>
+        </section>
+      {:else if tab === "names"}
+        <section>
+          <h3>Dates in folders</h3>
+          <div class="field two">
+            <div class="col">
+              <span class="t">Month folders <Help about="Month folders">How the month is written when it has its own folder, for example in Year / month / day.</Help></span>
+              <select bind:value={style.month} aria-label="Month folders">
+                {#each MONTHS as m (m)}<option value={m}>{written(m)}</option>{/each}
+              </select>
+            </div>
+            <div class="col">
+              <span class="t">Day folders <Help about="Day folders">How the day is written when it has its own folder: just the number, with the weekday, or the whole date.</Help></span>
+              <select bind:value={style.day} aria-label="Day folders">
+                {#each DAYS as d (d)}<option value={d}>{written(d === "date" ? style.date : d)}</option>{/each}
+              </select>
+            </div>
+          </div>
+          <div class="field two">
+            <div class="col">
+              <span class="t">Full date <Help about="Full date">Used for One folder per day, Project / card, and wherever a name contains the shoot date or ingest date.</Help></span>
+              <select bind:value={style.date} aria-label="Full date">
+                {#each DATE_PATTERNS as p (p)}<option value={p}>{written(p)}</option>{/each}
+              </select>
+            </div>
+            <div class="col">
+              <span class="t">Language <Help about="Language">The language of month and weekday names in folder and file names.</Help></span>
+              <select bind:value={style.language} disabled={!usesWords} aria-label="Language">
+                {#each LANGUAGES as l (l.value)}<option value={l.value}>{l.label}</option>{/each}
+              </select>
+            </div>
+          </div>
+          <p class="example">Year / month / day: <b>{sampleFolder}</b></p>
+          {#if namedMonth}<p class="note">Month names sort alphabetically, so {written(style.month)} won't come last in the year. Choose {written("mm mmmm")} to keep the months in order.</p>{/if}
+          <p class="note">Applies to new ingests. Folders you already have aren't renamed, so a month you've started can end up in two folders.</p>
+        </section>
+        <section>
+          <h3>Late nights</h3>
+          <div class="field">
+            <span class="t">A new day starts at <Help about="A new day starts at">Photos taken after midnight but before this time go in the previous day's folder, so one evening stays together. The photos and their dates aren't changed.</Help></span>
+            <select bind:value={style.dayStart} aria-label="A new day starts at">
+              {#each [0, 2, 3, 4, 5, 6] as h (h)}<option value={h}>{h ? (display.time === "12" ? `${h}:00 AM` : `0${h}:00`) : "Midnight"}</option>{/each}
+            </select>
+          </div>
+        </section>
+        <section>
+          <h3>File names</h3>
+          <div class="field">
+            <span class="t">Digits in numbers <Help about="Digits in numbers">How long the number is when file names contain one, such as Project + number.</Help></span>
+            <select bind:value={style.digits} aria-label="Digits in numbers">
+              {#each [3, 4, 5, 6] as n (n)}<option value={n}>{"1".padStart(n, "0")}</option>{/each}
+            </select>
+          </div>
+          {#if !isDefault}<button class="btn ghost reset" onclick={() => (settings.nameStyle = { ...DEFAULT_STYLE })}>Reset to defaults</button>{/if}
         </section>
       {:else if tab === "cards"}
         <section>
@@ -462,6 +531,7 @@
   }
   .field.two {
     display: flex;
+    flex-direction: row;
     gap: 10px;
   }
   .field.two label {
@@ -471,6 +541,24 @@
     gap: 4px;
     font-size: 11.5px;
     color: var(--text-2);
+  }
+  .t {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .col {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+  select:disabled {
+    opacity: 0.5;
+  }
+  .reset {
+    margin-top: 10px;
   }
   .seg.full {
     display: flex;

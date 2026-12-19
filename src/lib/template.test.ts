@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { FileEntry } from "./api";
-import { FOLDER_LAYOUTS, folderLayoutOf, layoutTemplate, nameLayoutOf, plan, renderFolder, splitLevels, usesShootDate, type NamingContext, type PlanOptions } from "./template";
+import { DEFAULT_STYLE, FOLDER_LAYOUTS, LANGUAGES, folderLayoutOf, layoutTemplate, nameLayoutOf, plan, renderFolder, splitLevels, usesShootDate, type NamingContext, type PlanOptions } from "./template";
 
 const shoot = new Date(2026, 2, 7, 9, 5).getTime(); // 7 Mar 2026 09:05 local
 
@@ -154,5 +154,48 @@ describe("folders by shoot type and date", () => {
     expect(rels.at(-1)).toBe("08/IMG_0001.JPG");
     expect(new Set(rels.map((r) => r.toLowerCase())).size).toBe(rels.length);
     expect(p.reportRel).toBe("Streetphoto/2026/03");
+  });
+});
+
+describe("date and number styles", () => {
+  const f = file("IMG_0001.JPG", { kind: "photo", mtime: new Date(2026, 11, 19, 1, 30).getTime() }); // Sat 19 Dec, 01:30
+  const at = (style: Partial<typeof DEFAULT_STYLE>, tpl = "{yyyy}/{mm}/{dd}") => renderFolder(tpl, { ...ctx, style: { ...DEFAULT_STYLE, ...style } }, f);
+
+  it("writes months and days the chosen way", () => {
+    expect(at({})).toBe("2026/12/19");
+    expect(at({ month: "mmm" })).toBe("2026/Dec/19");
+    expect(at({ month: "mmmm" })).toBe("2026/December/19");
+    expect(at({ month: "mm mmmm", day: "dd ddd" })).toBe("2026/12 December/19 Sat");
+    expect(at({ day: "date", date: "dd.mm.yyyy" })).toBe("2026/12/19.12.2026");
+  });
+
+  it("writes names in other languages, capitalised and without dots", () => {
+    expect(at({ month: "mmmm", language: "nb" })).toBe("2026/Desember/19");
+    expect(at({ month: "mmm", language: "nb" })).toBe("2026/Des/19");
+    for (const l of LANGUAGES) {
+      const names = Array.from({ length: 12 }, (_, m) => renderFolder("{mm}", { ...ctx, style: { ...DEFAULT_STYLE, month: "mmm", language: l.value } }, { ...f, mtime: new Date(2026, m, 5, 12).getTime() }));
+      expect(new Set(names).size, l.label).toBe(12);
+      for (const n of names) expect(n, l.label).toMatch(/^\p{Lu}\p{L}+$/u);
+    }
+  });
+
+  it("keeps a date written in one name as numbers", () => {
+    expect(at({ month: "mmmm", day: "dd ddd" }, "{yyyy}/{yyyy}-{mm}-{dd}")).toBe("2026/2026-12-19");
+    expect(at({ month: "mmmm" }, "{mm} {yyyy}")).toBe("December 2026");
+  });
+
+  it("uses the full date format for shoot and ingest dates", () => {
+    expect(at({ date: "yyyymmdd" }, "{shootdate}/{date}")).toBe("20261219/20261216");
+    expect(at({}, "{shootdate:dd mmmm yyyy}")).toBe("19 December 2026");
+  });
+
+  it("puts photos from after midnight in the previous day's folder, but names them by the real date", () => {
+    expect(at({ dayStart: 4 })).toBe("2026/12/18");
+    expect(at({ dayStart: 4 }, "{shootdate:yyyy-mm-dd}")).toBe("2026-12-18");
+    expect(at({ dayStart: 1 })).toBe("2026/12/19"); // 01:30 is past the start
+    const newYear = { ...f, mtime: new Date(2027, 0, 1, 2).getTime() };
+    expect(renderFolder("{yyyy}/{mm}/{dd}", { ...ctx, style: { ...DEFAULT_STYLE, dayStart: 4 } }, newYear)).toBe("2026/12/31");
+    const p = plan([f], { ...ctx, style: { ...DEFAULT_STYLE, dayStart: 4, digits: 3 } }, { ...opts, folderTemplate: "{dd}", keepStructure: false, renameTemplate: "{shootdate}_{time}_{seq}" }, "/Volumes/CARD");
+    expect(p.files[0].rel).toMatch(/^18\/2026-12-19_.*_001\.JPG$/);
   });
 });

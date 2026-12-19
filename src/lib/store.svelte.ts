@@ -2,7 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import { api, type DoneEvent, type FileEntry, type FileEvent, type IngestRequest, type Kind, type PathInfo, type Progress, type ScanResult, type Volume } from "./api";
 import { bytes, speed } from "./format";
-import { BY_DATE, plan, usesShootDate } from "./template";
+import { BY_DATE, DEFAULT_STYLE, plan, usesShootDate, type NameStyle } from "./template";
 
 // ------------------------------------------------------------------ settings (persisted)
 
@@ -48,6 +48,8 @@ export interface Settings {
   shootTypes: ShootType[];
   /** chosen shoot type; null = the general folder settings */
   shootType: string | null;
+  /** how dates and numbers are written in folder and file names */
+  nameStyle: NameStyle;
   destinations: Destination[];
   project: string;
   camera: string;
@@ -94,6 +96,7 @@ export interface Settings {
 const DEFAULTS: Settings = {
   shootTypes: [],
   shootType: null,
+  nameStyle: { ...DEFAULT_STYLE },
   destinations: [],
   project: "",
   camera: "",
@@ -133,7 +136,8 @@ const DEFAULTS: Settings = {
 
 function load(): Settings {
   try {
-    return { ...DEFAULTS, ...JSON.parse(localStorage.getItem("ingestr.settings") || "{}") };
+    const saved = JSON.parse(localStorage.getItem("ingestr.settings") || "{}");
+    return { ...DEFAULTS, ...saved, nameStyle: { ...DEFAULT_STYLE, ...saved.nameStyle } };
   } catch {
     return { ...DEFAULTS };
   }
@@ -807,7 +811,7 @@ function cardLabel(source: string | null = ui.source): string {
 function naming(source: string | null) {
   const { folderTemplate, keepStructure } = layout();
   return {
-    ctx: { project: settings.project, card: cardLabel(source), camera: settings.camera, now: new Date(), shoot: currentShootType()?.name ?? "", shot: shotAt },
+    ctx: { project: settings.project, card: cardLabel(source), camera: settings.camera, now: new Date(), shoot: currentShootType()?.name ?? "", shot: shotAt, style: { ...settings.nameStyle } },
     opts: { folderTemplate, keepStructure, renameTemplate: settings.renameTemplate, includeSidecars: settings.includeSidecars },
   };
 }

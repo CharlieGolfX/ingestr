@@ -394,7 +394,7 @@
       </div>
 
       <div class="field">
-        <span class="t">Sort into <Help about="Sort into"><p>The folders made inside your destination{shoot ? `, in the ${shoot.name} folder` : ""}. Dates are when the photo was taken; videos use the file's date.</p><p><b>Project / card</b> makes one folder per ingest, named by date and project. <b>Custom</b> lets you name every folder yourself.</p></Help></span>
+        <span class="t">Sort into <Help about="Sort into"><p>The folders made inside your destination{shoot ? `, in the ${shoot.name} folder` : ""}. Dates are when the photo was taken; videos use the file's date.</p><p><b>Project / card</b> makes one folder per ingest, named by date and project. <b>Custom</b> lets you name every folder yourself.</p><p>Choose how months and days are written (12, Dec, December) in Settings.</p></Help></span>
         <select value={folderMode} onchange={(e) => chooseFolders(e.currentTarget.value)} aria-label="Sort into">
           {#each FOLDER_LAYOUTS as l (l.id)}<option value={l.id}>{l.label}</option>{/each}
           <option value="custom">Custom…</option>
