@@ -1,0 +1,37 @@
+# When a release is published, changed or removed: rewrite latest.json on the "updates" branch,
+# which installed apps read to find new versions. Draft releases are never offered.
+name: update feed
+
+on:
+  release:
+    types: [published, edited, unpublished, deleted]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-feed
+
+jobs:
+  feed:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      - name: Write latest.json
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/update-feed.mjs "$GITHUB_REPOSITORY" "$RUNNER_TEMP/latest.json"
+      - name: Publish it on the updates branch
+        run: |
+          [ -f "$RUNNER_TEMP/latest.json" ] || exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git fetch --depth 1 origin updates; then git checkout -B updates FETCH_HEAD; else git checkout --orphan updates; fi
+          git rm -rfq --cached . && git clean -fdxq
+          cp "$RUNNER_TEMP/latest.json" latest.json
+          git add latest.json
+          git diff --cached --quiet HEAD 2>/dev/null || git commit -m "Update feed"
+          git push origin updates

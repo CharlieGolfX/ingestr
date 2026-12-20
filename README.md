@@ -21,6 +21,10 @@ Applications.
 The alpha isn't notarized by Apple, so macOS blocks it the first time. Open it once, then go to
 System Settings → Privacy & Security and click **Open Anyway**.
 
+From 0.1.0-alpha.2 on, Ingestr tells you when a new version is out and installs it when you say
+so. It asks GitHub at startup and once a day; switch that off in Settings → General. From
+0.1.0-alpha.1, download the new version by hand once.
+
 There are no Windows or Linux downloads yet; you can [build it yourself](#develop).
 
 ## Screenshots
@@ -230,5 +234,6 @@ run real ingests into temp destinations.
 - `src-tauri/src/source.rs`: reading sources whether they are files or on a device
 - `src-tauri/src/shot.rs`: when a photo was taken (EXIF)
 - `src-tauri/src/ratings.rs`: in-camera ratings (XMP, EXIF/TIFF, CR3) and merging ratings into XMP sidecars
+- `src-tauri/src/updates.rs`, `src/lib/updates.svelte.ts`: looking for and installing new versions
 - `src-tauri/src/menu.rs`: native menus and the quit-while-ingesting prompt
 - `src/lib/*.svelte`: UI; `store.svelte.ts` holds state, events and automation; `template.ts` handles destination naming

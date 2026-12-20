@@ -34,49 +34,30 @@ Windows: sign the `.msi`/`.exe` with your code-signing certificate by setting
 `bundle.windows.certificateThumbprint` (or a `signCommand`) — see Tauri's Windows signing
 guide. Linux packages don't need signing.
 
-## 2. Automatic updates (optional)
+## 2. Automatic updates
 
-Updates are signed with a key of their own (separate from Apple's), so a compromised download
-server can't push a fake update.
+Installed apps look for new versions at startup and once a day, and install one when the user
+chooses to. Updates are signed with a key of their own (separate from Apple's), so a fake
+update is refused. The public half is in `src-tauri/tauri.updater.conf.json`.
 
-1. Make the key once and keep the private half safe (it can't be recovered; losing it means
-   existing installs can't update):
+**Once:** the private key (`~/.tauri/ingestr.key`, made with
+`npm run tauri signer generate -- -w ~/.tauri/ingestr.key`) goes in the repository's Actions
+secrets. Keep a backup of the key and its password: without them existing installs can't update.
 
-   ```sh
-   npm run tauri signer generate -- -w ~/.tauri/ingestr.key
-   ```
+```sh
+gh secret set TAURI_SIGNING_PRIVATE_KEY < ~/.tauri/ingestr.key
+gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD      # asks for the password
+```
 
-2. In `src-tauri/tauri.updater.conf.json` replace the two `REPLACE_ME` values: `pubkey` with
-   the contents of `~/.tauri/ingestr.key.pub`, and `endpoints` with the URL where you will
-   publish `latest.json` (any static host or GitHub Releases works).
+**Every release:** attach `Ingestr.app.tar.gz` and `Ingestr.app.tar.gz.sig` from the build next
+to the `.dmg` (see section 4). When the release is published, `.github/workflows/update-feed.yml`
+writes `latest.json` to the `updates` branch, which the apps read. It always points at the
+newest published release that has those files, pre-releases included. Drafts are not offered, and
+deleting a bad release points the file back at the one before (apps never go back a version).
 
-3. Build with the key in the environment; the release script then turns on the `updater`
-   feature and produces the update archives and `.sig` files:
-
-   ```sh
-   export TAURI_SIGNING_PRIVATE_KEY="$(cat ~/.tauri/ingestr.key)"
-   export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="..."
-   scripts/release-mac.sh
-   ```
-
-4. Bump `version` in `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`,
-   upload the `.app.tar.gz` (and `.sig`) plus a `latest.json` like this to the endpoint:
-
-   ```json
-   {
-     "version": "0.2.0",
-     "notes": "What changed",
-     "pub_date": "2026-12-16T12:00:00Z",
-     "platforms": {
-       "darwin-aarch64": { "signature": "<contents of the .sig>", "url": "https://…/Ingestr_aarch64.app.tar.gz" },
-       "darwin-x86_64": { "signature": "…", "url": "https://…/Ingestr_x64.app.tar.gz" }
-     }
-   }
-   ```
-
-With the feature on, *Check for Updates…* in the app menu (Help menu on Windows/Linux) and
-Settings → General find and install updates; installing is refused while an ingest runs.
-Builds without it have no menu item, and Settings shows "This build doesn't update itself".
+Builds without the key work, but don't update themselves: Settings says so and the menu item is
+hidden. For a local build, set `TAURI_SIGNING_PRIVATE_KEY` and
+`TAURI_SIGNING_PRIVATE_KEY_PASSWORD` before running `scripts/release-mac.sh`.
 
 ## 3. ffmpeg: rely on the user's, or bundle it
 
@@ -117,7 +98,8 @@ Without a Developer ID the app is signed ad hoc, so macOS asks people to allow i
    `src-tauri/Cargo.toml`, commit and push.
 2. Build: `gh workflow run build.yml -f platforms=macos`, then download the `ingestr-macOS`
    artifact from the run and try it.
-3. Publish it: `gh release create v0.1.0-alpha.1 --prerelease --target main Ingestr_*.dmg`.
+3. Publish it: `gh release create v0.1.0-alpha.1 --prerelease --target main` followed by the
+   `.dmg`, `Ingestr.app.tar.gz` and `Ingestr.app.tar.gz.sig` from the artifact.
    Pre-release tags don't start another build.
 
 ## 5. Windows and Linux builds

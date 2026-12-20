@@ -88,6 +88,8 @@ export interface Settings {
   cacheLimit: number;
   /** ffmpeg chosen in Settings; "" = find it automatically */
   ffmpegPath: string;
+  /** look for a new version at startup and once a day */
+  updateCheck: boolean;
   sources: string[];
   tile: number;
   view: "grid" | "list";
@@ -129,6 +131,7 @@ const DEFAULTS: Settings = {
   safeCopies: 2,
   checkExisting: false,
   ffmpegPath: "",
+  updateCheck: true,
   sources: [],
   tile: 176,
   view: "grid",

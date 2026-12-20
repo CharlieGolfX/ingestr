@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { untrack } from "svelte";
+  import { checkForUpdate, installUpdate, update } from "./updates.svelte";
   import Icon from "./Icon.svelte";
   import { api, type FileEntry } from "./api";
   import { DATE_FORMATS, display } from "./display.svelte";
@@ -57,34 +59,11 @@
   }
 
   // ---- updates
-  type Upd = Awaited<ReturnType<typeof api.checkUpdate>>;
-  let upd = $state<Upd | null>(null);
-  let updBusy = $state<"" | "checking" | "installing">("");
-  let updError = $state("");
-  async function checkUpdates() {
-    updBusy = "checking";
-    updError = "";
-    try {
-      upd = await api.checkUpdate();
-    } catch (e) {
-      updError = String(e);
-    }
-    updBusy = "";
-  }
-  async function installUpdate() {
-    updBusy = "installing";
-    updError = "";
-    try {
-      await api.installUpdate(); // restarts the app when done
-    } catch (e) {
-      updError = String(e);
-    }
-    updBusy = "";
-  }
   $effect(() => {
     if (ui.checkUpdates) {
       tab = "general";
-      checkUpdates();
+      ui.checkUpdates = 0;
+      untrack(() => checkForUpdate());
     }
   });
 
@@ -194,17 +173,22 @@
           {#if !ui.tools.updates}
             <p class="note">This build of Ingestr doesn't update itself.</p>
           {:else}
+            <label class="toggle">
+              <button class="switch" role="switch" aria-checked={settings.updateCheck} class:on={settings.updateCheck} onclick={() => (settings.updateCheck = !settings.updateCheck)} aria-label="Check for updates automatically"></button>
+              <span>Check for updates automatically</span>
+            </label>
             <div class="row">
-              <button class="btn" onclick={checkUpdates} disabled={!!updBusy}>{updBusy === "checking" ? "Checking…" : "Check for updates"}</button>
-              {#if upd?.version}
-                <button class="btn primary" onclick={installUpdate} disabled={!!updBusy}>{updBusy === "installing" ? "Installing…" : `Install ${upd.version} and restart`}</button>
-              {:else if upd}
-                <span class="note">Ingestr {upd.current} is up to date.</span>
+              <button class="btn" onclick={() => checkForUpdate()} disabled={!!update.busy}>{update.busy === "checking" ? "Checking…" : "Check now"}</button>
+              {#if update.version}
+                <button class="btn primary" onclick={installUpdate} disabled={!!update.busy}>{update.busy === "installing" ? "Installing…" : `Install ${update.version} and restart`}</button>
+              {:else if update.checked}
+                <span class="note">Ingestr {update.current} is up to date.</span>
               {/if}
             </div>
-            {#if upd?.notes}<p class="note">{upd.notes}</p>{/if}
+            {#if update.version && update.notes}<p class="note notes">{update.notes}</p>{/if}
+            <p class="note">Looks for new versions on GitHub at startup and once a day. Nothing is installed until you choose to.</p>
           {/if}
-          {#if updError}<p class="note bad">{updError}</p>{/if}
+          {#if update.error}<p class="note bad">{update.error}</p>{/if}
         </section>
         <section>
           <h3>Date & time</h3>
@@ -663,5 +647,10 @@
     justify-content: flex-end;
     padding: 12px 22px 16px;
     border-top: 1px solid var(--line);
+  }
+  .notes {
+    white-space: pre-line;
+    max-height: 120px;
+    overflow: auto;
   }
 </style>

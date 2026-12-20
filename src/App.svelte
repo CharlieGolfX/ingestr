@@ -8,10 +8,12 @@
   import VerifyDialog from "./lib/VerifyDialog.svelte";
   import HistoryDialog from "./lib/HistoryDialog.svelte";
   import Viewer from "./lib/Viewer.svelte";
+  import UpdateNotice from "./lib/UpdateNotice.svelte";
   import { boot, toast, ui } from "./lib/store.svelte";
+  import { startUpdateChecks } from "./lib/updates.svelte";
 
   onMount(() => {
-    boot().catch((e) => toast(String(e), "error"));
+    boot().then(startUpdateChecks).catch((e) => toast(String(e), "error"));
   });
 
 </script>
@@ -26,6 +28,7 @@
   <Inspector />
 </div>
 
+<UpdateNotice />
 {#if ui.showSettings}<Settings />{/if}
 {#if ui.verify.open}<VerifyDialog />{/if}
 {#if ui.history.open}<HistoryDialog />{/if}

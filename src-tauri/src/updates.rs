@@ -34,7 +34,8 @@ mod imp {
             return Err("Ingestr is up to date.".into());
         };
         let (mut got, a) = (0u64, app.clone());
-        up.download_and_install(
+        let data = up
+            .download(
             move |chunk, total| {
                 got += chunk as u64;
                 let _ = a.emit("update-progress", (got, total));
@@ -43,6 +44,11 @@ mod imp {
         )
         .await
         .map_err(|e| e.to_string())?;
+        // An ingest may have started (a card was inserted) while this was downloading.
+        if crate::ingest::running_jobs() > 0 {
+            return Err("An ingest started, so the update was not installed. Try again when it is finished.".into());
+        }
+        up.install(data).map_err(|e| e.to_string())?;
         app.restart();
     }
 }
