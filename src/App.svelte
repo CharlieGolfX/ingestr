@@ -9,10 +9,13 @@
   import HistoryDialog from "./lib/HistoryDialog.svelte";
   import Viewer from "./lib/Viewer.svelte";
   import UpdateNotice from "./lib/UpdateNotice.svelte";
-  import { boot, toast, ui } from "./lib/store.svelte";
+  import { boot, firstRun, toast, ui } from "./lib/store.svelte";
+  import WhatsNew from "./lib/WhatsNew.svelte";
+  import { newsAtStart } from "./lib/changelog";
   import { startUpdateChecks } from "./lib/updates.svelte";
 
   onMount(() => {
+    ui.whatsNew = newsAtStart(firstRun);
     boot().then(startUpdateChecks).catch((e) => toast(String(e), "error"));
   });
 
@@ -32,6 +35,7 @@
 {#if ui.showSettings}<Settings />{/if}
 {#if ui.verify.open}<VerifyDialog />{/if}
 {#if ui.history.open}<HistoryDialog />{/if}
+{#if ui.whatsNew.length}<WhatsNew />{/if}
 
 <div class="toasts">
   {#each ui.toasts as t (t.id)}

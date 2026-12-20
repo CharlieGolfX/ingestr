@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
+  import { currentVersion, releases } from "./changelog";
   import { checkForUpdate, installUpdate, update } from "./updates.svelte";
   import Icon from "./Icon.svelte";
   import { api, type FileEntry } from "./api";
@@ -189,6 +190,7 @@
             <p class="note">Looks for new versions on GitHub at startup and once a day. Nothing is installed until you choose to.</p>
           {/if}
           {#if update.error}<p class="note bad">{update.error}</p>{/if}
+          <p class="note">Version {currentVersion}. <button class="btn ghost" onclick={() => (ui.whatsNew = releases.filter((r) => r.version === currentVersion))}>New in this version</button></p>
         </section>
         <section>
           <h3>Date & time</h3>

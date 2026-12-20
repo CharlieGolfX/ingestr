@@ -49,7 +49,9 @@ gh secret set TAURI_SIGNING_PRIVATE_KEY < ~/.tauri/ingestr.key
 gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD      # asks for the password
 ```
 
-**Every release:** attach `Ingestr.app.tar.gz` and `Ingestr.app.tar.gz.sig` from the build next
+**Every release:** add the version to `CHANGELOG.md` (`npm test` fails without it). Ingestr shows
+those notes the first time it starts after the update, and they can be the release notes too.
+Then attach `Ingestr.app.tar.gz` and `Ingestr.app.tar.gz.sig` from the build next
 to the `.dmg` (see section 4). When the release is published, `.github/workflows/update-feed.yml`
 writes `latest.json` to the `updates` branch, which the apps read. It always points at the
 newest published release that has those files, pre-releases included. Drafts are not offered, and

@@ -159,7 +159,7 @@
     if (t && t.tagName === "BUTTON" && (e.key === " " || e.key === "Enter")) return;
     const mod = e.metaKey || e.ctrlKey;
     if (ui.viewer) return; // viewer handles its own keys
-    if (ui.showSettings || ui.verify.open || ui.history.open) return; // a dialog is open
+    if (ui.showSettings || ui.verify.open || ui.history.open || ui.whatsNew.length) return; // a dialog is open
     // ⌥1-5 / Alt+1-5: type filters. Checked by physical key: Alt changes e.key on macOS.
     if (e.altKey && !mod && /^Digit[1-5]$/.test(e.code)) {
       ui.filter = (["media", "photo", "video", "audio", "other"] as Filter[])[+e.code.slice(5) - 1];

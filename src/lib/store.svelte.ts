@@ -1,3 +1,4 @@
+import type { Release } from "./changelog";
 import { listen } from "@tauri-apps/api/event";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import { api, type DoneEvent, type FileEntry, type FileEvent, type IngestRequest, type Kind, type PathInfo, type Progress, type ScanResult, type Volume } from "./api";
@@ -146,6 +147,9 @@ function load(): Settings {
   }
 }
 
+/** no settings saved yet: this is the first time Ingestr starts here */
+export const firstRun = localStorage.getItem("ingestr.settings") === null;
+
 export const settings: Settings = $state(load());
 
 $effect.root(() => {
@@ -234,6 +238,8 @@ export const ui = $state({
   destInfo: {} as Record<string, PathInfo>,
   tools: { ffmpeg: null as string | null, ffprobe: null as string | null, platform: "", updates: false },
   showSettings: false,
+  /** versions in the "New in this version" window; empty = closed */
+  whatsNew: [] as Release[],
   /** "Verify Backup" dialog: open, with an optional hash list to check right away */
   verify: { open: false, path: "" },
 });
