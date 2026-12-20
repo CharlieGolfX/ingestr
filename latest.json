@@ -1,0 +1,15 @@
+{
+  "version": "0.1.0-alpha.2",
+  "notes": "- **Updates from inside the app.** Ingestr tells you when a new version is out and installs it when you say so. You can switch the check off in Settings → General.\n- **New in this version.** After an update, this window shows what changed. Open it again from Settings → General.\n\n### Install\n**macOS 12 or later, Apple silicon and Intel.** Coming from alpha.1? Install this one by hand; later versions can be installed from inside the app.\n\n1. Download the `.dmg` below, open it and drag Ingestr to Applications.\n2. Open it once. macOS blocks it, because the alpha isn't notarized by Apple.\n3. Go to System Settings → Privacy & Security and click **Open Anyway**.\n\nThis is early software. Keep your cards until you have checked the copies.\n\n`Ingestr.app.tar.gz` and `.sig` are used by the in-app updater; you don't need to download them.\n",
+  "pub_date": "2026-12-20T14:17:34Z",
+  "platforms": {
+    "darwin-aarch64": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRZ3NhOStXcTR6VFh3NU5uUTJxL3BsbFFBOFNxU255NWdBR1cxbHMvRzJ3Znp6SUx6VzN6OTZDZVhYelZoK0s3b0ZaOVhvS0RnSW1UU1I4TFpVbXZBcFpzZ2NHSE04M3drPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3Nzc2MTc4CWZpbGU6SW5nZXN0ci5hcHAudGFyLmd6CXZlcnNpb246MC4xLjAtYWxwaGEuMgpUWWppN20wNUh1N0xURzU5eFgrbVZYRDBISGN6Ym5Lc2NuczluN2NFR3NSdGovYVM0Y1F6dFZqY0ZNdlZJdGU0MGJMR2lYekMvbHZDRXd6dVNEYTBCUT09Cg==",
+      "url": "https://github.com/CharlieGolfX/ingestr/releases/download/v0.1.0-alpha.2/Ingestr.app.tar.gz"
+    },
+    "darwin-x86_64": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRZ3NhOStXcTR6VFh3NU5uUTJxL3BsbFFBOFNxU255NWdBR1cxbHMvRzJ3Znp6SUx6VzN6OTZDZVhYelZoK0s3b0ZaOVhvS0RnSW1UU1I4TFpVbXZBcFpzZ2NHSE04M3drPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3Nzc2MTc4CWZpbGU6SW5nZXN0ci5hcHAudGFyLmd6CXZlcnNpb246MC4xLjAtYWxwaGEuMgpUWWppN20wNUh1N0xURzU5eFgrbVZYRDBISGN6Ym5Lc2NuczluN2NFR3NSdGovYVM0Y1F6dFZqY0ZNdlZJdGU0MGJMR2lYekMvbHZDRXd6dVNEYTBCUT09Cg==",
+      "url": "https://github.com/CharlieGolfX/ingestr/releases/download/v0.1.0-alpha.2/Ingestr.app.tar.gz"
+    }
+  }
+}
