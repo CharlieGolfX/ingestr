@@ -1,15 +1,15 @@
 {
-  "version": "0.1.0-alpha.3",
-  "notes": "- **Select by file type.** The Selection panel shows the file types found on the card or camera. Click one to add it or leave it out, for example to copy only the RAW files when you shoot RAW + JPEG.\n\n### Install\n**On alpha.2:** choose **Install and restart** when Ingestr says a new version is available, or use Settings → General → Check now.\n\n**New, or on alpha.1** (macOS 12 or later, Apple silicon and Intel):\n1. Download the `.dmg` below, open it and drag Ingestr to Applications.\n2. Open it once. macOS blocks it, because the alpha isn't notarized by Apple.\n3. Go to System Settings → Privacy & Security and click **Open Anyway**.\n\nThis is early software. Keep your cards until you have checked the copies.\n\n`Ingestr.app.tar.gz` and `.sig` are used by the in-app updater; you don't need to download them.\n",
-  "pub_date": "2026-12-26T17:29:05Z",
+  "version": "0.1.0-alpha.4",
+  "notes": "- **Clearer marks on photos.** Files you've ingested before now carry an \"Ingested\" label instead of a second checkmark. A round checkmark always means selected.\n\n### Install\n**On alpha.2 or later:** choose **Install and restart** when Ingestr says a new version is available, or use Settings → General → Check now.\n\n**New, or on alpha.1** (macOS 12 or later, Apple silicon and Intel):\n1. Download the `.dmg` below, open it and drag Ingestr to Applications.\n2. Open it once. macOS blocks it, because the alpha isn't notarized by Apple.\n3. Go to System Settings → Privacy & Security and click **Open Anyway**.\n\nThis is early software. Keep your cards until you have checked the copies.\n\n`Ingestr.app.tar.gz` and `.sig` are used by the in-app updater; you don't need to download them.\n",
+  "pub_date": "2026-12-26T18:39:45Z",
   "platforms": {
     "darwin-aarch64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRZ3NhOStXcTR6VGFxQk0zd0c0MWRLUE5OdXBrZFYxMmpnRE5lTEgrL1NLekY5OHltb3dFUk5CbUNsUGJZVEYybDJkdmZHcmVoQlNZWDRYWU9PNVhZamoycmc3WjlsM3cwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MzA2MDMwCWZpbGU6SW5nZXN0ci5hcHAudGFyLmd6CXZlcnNpb246MC4xLjAtYWxwaGEuMwpIRUlueUVKR296eCs3VkZCcHpBeUpqSWpsemF6V3pOVFlqOWwwMlhLZ0hJYnNSMCtMak1zcnFLNHQzdGVZcERFWG5IeGczd1VJNkVKRDNLNlJOemJCQT09Cg==",
-      "url": "https://github.com/CharlieGolfX/ingestr/releases/download/v0.1.0-alpha.3/Ingestr.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRZ3NhOStXcTR6VFZWNUhNYW1wR3NXOWh5dElpeFZoUHhlTEllc0llWG8yZmxCVm95cmVwUDhaNURodU8yYmVXRk5hbEt3YkVPWmZCOGhyVmpiT1FoTHZwclRvL2t1WVFRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MzEwMzE1CWZpbGU6SW5nZXN0ci5hcHAudGFyLmd6CXZlcnNpb246MC4xLjAtYWxwaGEuNAppWHB6NWpqMDhBSklXbVJJdXE4UVZEZkVpVTNraDFkdExqTW9wZVg3QWt3YUVRdU1XRjgyVStwQnNqdFp3ME9SUDRtRmJ2T1Q1cnplQitqYTdjYVZBdz09Cg==",
+      "url": "https://github.com/CharlieGolfX/ingestr/releases/download/v0.1.0-alpha.4/Ingestr.app.tar.gz"
     },
     "darwin-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRZ3NhOStXcTR6VGFxQk0zd0c0MWRLUE5OdXBrZFYxMmpnRE5lTEgrL1NLekY5OHltb3dFUk5CbUNsUGJZVEYybDJkdmZHcmVoQlNZWDRYWU9PNVhZamoycmc3WjlsM3cwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MzA2MDMwCWZpbGU6SW5nZXN0ci5hcHAudGFyLmd6CXZlcnNpb246MC4xLjAtYWxwaGEuMwpIRUlueUVKR296eCs3VkZCcHpBeUpqSWpsemF6V3pOVFlqOWwwMlhLZ0hJYnNSMCtMak1zcnFLNHQzdGVZcERFWG5IeGczd1VJNkVKRDNLNlJOemJCQT09Cg==",
-      "url": "https://github.com/CharlieGolfX/ingestr/releases/download/v0.1.0-alpha.3/Ingestr.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRZ3NhOStXcTR6VFZWNUhNYW1wR3NXOWh5dElpeFZoUHhlTEllc0llWG8yZmxCVm95cmVwUDhaNURodU8yYmVXRk5hbEt3YkVPWmZCOGhyVmpiT1FoTHZwclRvL2t1WVFRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MzEwMzE1CWZpbGU6SW5nZXN0ci5hcHAudGFyLmd6CXZlcnNpb246MC4xLjAtYWxwaGEuNAppWHB6NWpqMDhBSklXbVJJdXE4UVZEZkVpVTNraDFkdExqTW9wZVg3QWt3YUVRdU1XRjgyVStwQnNqdFp3ME9SUDRtRmJ2T1Q1cnplQitqYTdjYVZBdz09Cg==",
+      "url": "https://github.com/CharlieGolfX/ingestr/releases/download/v0.1.0-alpha.4/Ingestr.app.tar.gz"
     }
   }
 }
