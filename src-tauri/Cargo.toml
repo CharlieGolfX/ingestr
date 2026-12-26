@@ -1,6 +1,6 @@
 [package]
 name = "ingestr"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 description = "Fast, verified camera media ingest"
 edition = "2021"
 
