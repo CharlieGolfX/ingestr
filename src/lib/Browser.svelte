@@ -478,7 +478,7 @@
                 {/if}
                 <span class="ext {f.kind}">{f.ext.toUpperCase() || "—"}</span>
                 {#if f.pair}<span class="pair" title="Paired with {f.pair}">+{f.pair.split(".").pop()?.toUpperCase()}</span>{/if}
-                {#if f.ingested}<span class="done" class:short={f.copies < settings.safeCopies} title="Already ingested · {copiesText(f.copies)}"><Icon name="check" size={11} stroke={2.4} /></span>{/if}
+                {#if f.ingested}<span class="done" class:safe-copies={f.copies >= settings.safeCopies} title="Ingested before · {copiesText(f.copies)}"><Icon name="download" size={10} stroke={2.4} />{#if tileW >= 150}Ingested{/if}</span>{/if}
                 {#if ratingOf(f.path).flag === "reject"}<span class="flag reject" title="Rejected (X)">✕</span>{:else if ratingOf(f.path).flag === "pick"}<span class="flag pick" title="Pick (P)">⚑</span>{/if}
                 {#if ratingOf(f.path).stars}<span class="stars" class:cam={fromCam(f.path)} title="{ratingOf(f.path).stars} stars{fromCam(f.path) ? ', set in the camera' : ''}">{"★".repeat(ratingOf(f.path).stars)}</span>{/if}
                 <button class="check" onclick={(e) => toggle(e, f, i)} aria-label="Toggle selection" tabindex="-1">
@@ -618,6 +618,9 @@
     color: var(--accent);
     letter-spacing: 1px;
   }
+  .pair ~ .stars {
+    bottom: 24px;
+  }
   .tile.rejected .thumb {
     opacity: 0.45;
   }
@@ -675,9 +678,6 @@
     font-size: 8px;
     vertical-align: 2px;
     opacity: 0.8;
-  }
-  .done.short {
-    background: var(--accent) !important;
   }
   .c-st .short {
     color: var(--accent);
@@ -939,17 +939,24 @@
     background: rgba(0, 0, 0, 0.6);
     color: var(--muted);
   }
+  /* A label, not a round tick: that would look like a second selection mark. */
   .done {
     position: absolute;
-    right: 32px;
-    top: 6px;
-    width: 18px;
-    height: 18px;
-    border-radius: 50%;
-    display: grid;
-    place-items: center;
-    background: var(--ok);
-    color: #08210f;
+    right: 6px;
+    bottom: 6px;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 9.5px;
+    font-weight: 650;
+    padding: 2px 5px;
+    border-radius: 4px;
+    background: rgba(0, 0, 0, 0.62);
+    color: #ddd;
+    backdrop-filter: blur(6px);
+  }
+  .done.safe-copies {
+    color: #5fdc8a;
   }
   .check {
     position: absolute;

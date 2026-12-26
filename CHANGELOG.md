@@ -3,6 +3,10 @@
 What's new in each version, newest first. Ingestr shows these notes the first time it starts
 after an update, so write them for the people using it.
 
+## 0.1.0-alpha.4
+
+- **Clearer marks on photos.** Files you've ingested before now carry an "Ingested" label instead of a second checkmark. A round checkmark always means selected.
+
 ## 0.1.0-alpha.3
 
 - **Select by file type.** The Selection panel shows the file types found on the card or camera. Click one to add it or leave it out, for example to copy only the RAW files when you shoot RAW + JPEG.
