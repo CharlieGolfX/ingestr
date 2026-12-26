@@ -612,6 +612,58 @@ export function selectedFiles(): FileEntry[] {
   return sourceScans(ui.source).flatMap((s) => s.files.filter((f) => selection.has(f.path)));
 }
 
+const SAME_TYPE: Record<string, string> = { JPEG: "JPG", TIFF: "TIF", HIF: "HEIF" };
+/** file type as shown: the extension, with different spellings of one type taken together */
+export function typeOf(f: FileEntry): string {
+  const e = f.ext.toUpperCase();
+  return SAME_TYPE[e] ?? e;
+}
+
+export interface FileType {
+  type: string;
+  total: number;
+  selected: number;
+  /** everything clicking the type would add is already selected */
+  on: boolean;
+}
+
+/** What a type button works on: the new files of that type, or all of them when none are new. */
+function typeTargets(files: FileEntry[], type: string): FileEntry[] {
+  const all = files.filter((f) => matchesFilter(f, "media") && typeOf(f) === type);
+  const fresh = all.filter((f) => !f.ingested);
+  return fresh.length ? fresh : all;
+}
+
+/** The media file types that are really in `files`: RAW first, then photo, video and audio. */
+export function fileTypes(files: FileEntry[]): FileType[] {
+  const found = new Map<string, FileType & { order: number; missing: number; missingNew: number; fresh: number }>();
+  for (const f of files) {
+    if (!matchesFilter(f, "media")) continue;
+    const type = typeOf(f);
+    let t = found.get(type);
+    if (!t) found.set(type, (t = { type, total: 0, selected: 0, on: false, order: KIND_ORDER[f.kind], missing: 0, missingNew: 0, fresh: 0 }));
+    const sel = selection.has(f.path);
+    t.total++;
+    if (sel) t.selected++;
+    else t.missing++;
+    if (!f.ingested) {
+      t.fresh++;
+      if (!sel) t.missingNew++;
+    }
+  }
+  return [...found.values()]
+    .sort((a, b) => a.order - b.order || b.total - a.total || a.type.localeCompare(b.type))
+    .map(({ type, total, selected, fresh, missing, missingNew }) => ({ type, total, selected, on: (fresh ? missingNew : missing) === 0 }));
+}
+
+/** Add a file type to the selection, or take it out when it is already in. The rest stays as it is. */
+export function toggleType(files: FileEntry[], type: string) {
+  const targets = typeTargets(files, type);
+  if (targets.every((f) => selection.has(f.path))) {
+    for (const f of files) if (typeOf(f) === type) selection.delete(f.path);
+  } else for (const f of targets) selection.add(f.path);
+}
+
 export function counts(files: FileEntry[]) {
   let photo = 0, video = 0, audio = 0, other = 0, size = 0, fresh = 0;
   for (const f of files) {

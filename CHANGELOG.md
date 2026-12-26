@@ -3,6 +3,10 @@
 What's new in each version, newest first. Ingestr shows these notes the first time it starts
 after an update, so write them for the people using it.
 
+## 0.1.0-alpha.3
+
+- **Select by file type.** The Selection panel shows the file types found on the card or camera. Click one to add it or leave it out, for example to copy only the RAW files when you shoot RAW + JPEG.
+
 ## 0.1.0-alpha.2
 
 - **Updates from inside the app.** Ingestr tells you when a new version is out and installs it when you say so. You can switch the check off in Settings → General.

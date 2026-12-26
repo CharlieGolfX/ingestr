@@ -26,6 +26,7 @@
     counts,
     currentScan,
     enabledDestinations,
+    fileTypes,
     matchesFilter,
     refreshDestInfo,
     removeDestination,
@@ -34,12 +35,14 @@
     settings,
     startIngest,
     toast,
+    toggleType,
     ui,
   } from "./store.svelte";
 
   const sel = $derived(selectedFiles());
   const c = $derived(counts(sel));
   const scan = $derived(currentScan());
+  const types = $derived(scan ? fileTypes(scan.files) : []);
   const dests = $derived(enabledDestinations());
   // Without a selection the result is shown for a made-up photo, so the choices still make sense.
   const SAMPLE: FileEntry = { path: "", rel: "DCIM/100CANON/IMG_0001.JPG", name: "IMG_0001.JPG", ext: "jpg", size: 0, mtime: Date.now(), kind: "photo", ingested: false, copies: 0, sidecars: [], sidecar_bytes: 0, pair: null };
@@ -306,6 +309,25 @@
           <button class="btn" onclick={selectEverything} title="Every file, including non-media files">Everything</button>
           <button class="btn ghost" onclick={() => selection.clear()}>None</button>
         </div>
+        {#if types.length > 1}
+          <div class="types-label" id="types-label">
+            File types <Help about="File types"><p>The file types found here. Click one to add it to the selection or take it out.</p><p>If you shoot RAW + JPEG and only want the RAW files, click <b>JPG</b> to leave the JPEGs out. Files that were ingested before aren't added again, unless there is nothing new of that type.</p></Help>
+          </div>
+          <div class="row-btns" role="group" aria-labelledby="types-label">
+            {#each types as t (t.type)}
+              <button
+                class="btn type"
+                class:on={t.on}
+                class:part={!t.on && t.selected > 0}
+                aria-pressed={t.on ? "true" : t.selected ? "mixed" : "false"}
+                title={t.on ? `Take the ${t.type} files out of the selection` : `Add the ${t.type} files to the selection`}
+                onclick={() => scan && toggleType(scan.files, t.type)}
+              >
+                {t.type} <small>{t.selected && t.selected < t.total ? `${t.selected} of ${t.total}` : t.total}</small>
+              </button>
+            {/each}
+          </div>
+        {/if}
         {#if one?.ingested}
           <button class="btn ghost find" onclick={() => (ui.history = { open: true, query: one.name })} title="See where the copies of {one.name} are and whether they're still there">
             <Icon name="search" size={13} /> Where are the copies of {one.name}?
@@ -681,6 +703,26 @@
   .row-btns .btn {
     height: 26px;
     font-size: 12px;
+  }
+  .types-label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 12px 0 6px;
+    font-size: 12px;
+    color: var(--text-2);
+  }
+  .type small {
+    color: var(--muted);
+    font-size: 11px;
+  }
+  .type.on {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  .type.part {
+    border-style: dashed;
+    border-color: var(--accent);
   }
   .muted {
     color: var(--muted);

@@ -106,6 +106,8 @@ How:
 - Network failures are retried with backoff (3 attempts). One failing destination
   never stops the others.
 - Presets save destinations, naming, verification and report options under a name.
+- Select by file type: buttons for the types that are on the card (CR3, JPG, MP4…) add a type to
+  the selection or take it out, e.g. to leave out the JPEGs of RAW + JPEG shots.
 - Cull before ingest: 0–5 stars, P pick, X reject, U clear; filter by flag and select only
   picks. Ratings set **in the camera** are read and shown (marked ◉) and kept: files are
   copied byte for byte with the rating inside, and RAW files also get it in their XMP sidecar

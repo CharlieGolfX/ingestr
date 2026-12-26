@@ -5,6 +5,7 @@ import {
   applyPreset,
   cameraRatings,
   forgetRatings,
+  fileTypes,
   flag,
   presetMatches,
   rate,
@@ -13,7 +14,9 @@ import {
   ratingSidecars,
   savePreset,
   scans,
+  selection,
   settings,
+  toggleType,
   ui,
   updatePreset,
   visibleFiles,
@@ -165,5 +168,46 @@ describe("ratings", () => {
     const other = { ...a, path: "/Volumes/X/G.ARW", size: 124 };
     adoptScan([other]);
     expect(ratingOf(other.path).stars).toBe(0);
+  });
+});
+
+describe("file types", () => {
+  const files = [
+    file("A.JPG", { kind: "photo", pair: "A.CR3" }),
+    file("A.CR3", { pair: "A.JPG" }),
+    file("B.JPEG", { kind: "photo", ingested: true }),
+    file("B.CR3"),
+    file("C.CR3", { ingested: true }),
+    file("D.MP4", { kind: "video", ingested: true }),
+    file("INDEX.CTG", { kind: "other" }),
+    file("D.XML", { kind: "sidecar" }),
+  ];
+  const names = () => [...selection].map((p) => p.split("/").pop()).sort();
+  const states = () => fileTypes(files).map((t) => `${t.type} ${t.selected}/${t.total}${t.on ? " on" : ""}`);
+  beforeEach(() => selection.clear());
+
+  it("lists only the media types that are there, RAW first, JPG and JPEG together", () => {
+    expect(states()).toEqual(["CR3 0/3", "JPG 0/2", "MP4 0/1"]);
+    expect(fileTypes([])).toEqual([]);
+  });
+  it("leaves the JPEGs out of a RAW + JPEG selection, and puts back only the new ones", () => {
+    for (const f of files) if (!f.ingested && f.kind !== "other" && f.kind !== "sidecar") selection.add(f.path);
+    expect(states()).toEqual(["CR3 2/3 on", "JPG 1/2 on", "MP4 0/1"]);
+    toggleType(files, "JPG");
+    expect(names()).toEqual(["A.CR3", "B.CR3"]);
+    toggleType(files, "JPG");
+    expect(names()).toEqual(["A.CR3", "A.JPG", "B.CR3"]);
+  });
+  it("completes a partly selected type before taking it out, ingested files included", () => {
+    selection.add(files[1].path);
+    toggleType(files, "CR3");
+    expect(names()).toEqual(["A.CR3", "B.CR3"]);
+    selection.add(files[4].path);
+    toggleType(files, "CR3");
+    expect(names()).toEqual([]);
+  });
+  it("selects files ingested before when a type has nothing new", () => {
+    toggleType(files, "MP4");
+    expect(names()).toEqual(["D.MP4"]);
   });
 });
